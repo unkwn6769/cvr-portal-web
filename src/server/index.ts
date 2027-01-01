@@ -16,6 +16,7 @@ const app = createApp(config);
 serve(
   {
     fetch: app.fetch,
+    hostname: '0.0.0.0',
     port: config.port,
   },
   (info) => {
@@ -23,6 +24,7 @@ serve(
       JSON.stringify({
         ts: new Date().toISOString(),
         event: 'server_started',
+        hostname: info.address,
         port: info.port,
         env: config.nodeEnv,
         liveConfigured: Boolean(config.cvrAppKey),

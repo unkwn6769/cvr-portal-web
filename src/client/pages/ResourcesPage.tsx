@@ -1,15 +1,22 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Download, FileText, Search } from 'lucide-react';
+import { BookOpen, Download, Eye, FileText, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { formatFileSize, safeProxyFileUrl } from '../lib/utils';
+import {
+  buildCourseFileProxyUrl,
+  buildRegulationFileProxyUrl,
+  formatFileSize,
+  safeProxyFileUrl,
+} from '../lib/utils';
 import { formatShortDate } from '../lib/time';
 import { Badge, Card, EmptyState, ErrorBanner, PageHeader, Skeleton } from '../components/ui';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 export function ResourcesPage() {
-  const { repo, activeRoll } = useAuth();
+  const { repo, activeRoll, isDemo } = useAuth();
   const [query, setQuery] = useState('');
   const [regFilter, setRegFilter] = useState('ALL');
+  const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
 
   const filesQ = useQuery({
     queryKey: ['course-files', activeRoll],
@@ -60,17 +67,54 @@ export function ResourcesPage() {
       {/* Regulations */}
       {regulationsQ.data && regulationsQ.data.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {regulationsQ.data.map((reg) => (
-            <Card key={String(reg.id)} className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-bold text-sm">{reg.title}</p>
-                <Badge variant="info">{reg.id}</Badge>
-              </div>
-              {reg.description && (
-                <p className="text-xs text-slate-500 dark:text-slate-400">{reg.description}</p>
-              )}
-            </Card>
-          ))}
+          {regulationsQ.data.map((reg) => {
+            const pdfUrl = isDemo
+              ? null
+              : buildRegulationFileProxyUrl(
+                  reg.id,
+                  typeof reg.download_url === 'string' ? reg.download_url : null
+                );
+
+            return (
+              <Card key={String(reg.id)} className="flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-sm text-[#05245F] dark:text-white">{reg.title}</p>
+                    <Badge variant="info">{reg.id}</Badge>
+                  </div>
+                  {reg.description && (
+                    <p className="text-xs text-[#5B6475] dark:text-slate-400">{reg.description}</p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {isDemo ? (
+                    <Badge variant="warning">Demo only — real PDFs load when signed in</Badge>
+                  ) : pdfUrl ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPreview({ url: pdfUrl, title: reg.title })}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8EEF9] px-3 py-1.5 text-xs font-semibold text-[#05245F] hover:bg-[#DCE8FA] cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Preview
+                      </button>
+                      <a
+                        href={pdfUrl}
+                        download
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download
+                      </a>
+                    </>
+                  ) : (
+                    <Badge variant="neutral">File link unavailable</Badge>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
 
@@ -78,8 +122,8 @@ export function ResourcesPage() {
       <Card className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold">Course Files</h2>
-            <p className="text-[11px] text-slate-500">
+            <h2 className="text-sm font-bold text-[#05245F] dark:text-white">Course Files</h2>
+            <p className="text-[11px] text-[#5B6475]">
               Note: upstream responses may include prior-semester courses alongside current ones.
             </p>
           </div>
@@ -87,7 +131,7 @@ export function ResourcesPage() {
             <select
               value={regFilter}
               onChange={(e) => setRegFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium"
+              className="rounded-xl border border-[#E6EBF2] dark:border-slate-700 bg-[#F5F7FB] dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-[#111827] dark:text-white"
             >
               {regulationsList.map((r) => (
                 <option key={r} value={r}>
@@ -96,13 +140,13 @@ export function ResourcesPage() {
               ))}
             </select>
             <div className="relative">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="h-4 w-4 text-[#8A94A6] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 placeholder="Search title or code…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500"
+                className="rounded-xl border border-[#E6EBF2] dark:border-slate-700 bg-[#F5F7FB] dark:bg-slate-800 pl-9 pr-3 py-1.5 text-xs text-[#111827] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0A4AA8]"
               />
             </div>
           </div>
@@ -117,38 +161,55 @@ export function ResourcesPage() {
         ) : (
           <div className="space-y-2.5">
             {filteredFiles.map((file, idx) => {
-              const safeUrl = safeProxyFileUrl(file.download_url);
+              const safeUrl = isDemo
+                ? null
+                : buildCourseFileProxyUrl(file.file_id, file.download_url);
               return (
                 <div
                   key={`${file.file_id || idx}`}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 px-4 py-3 text-xs"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[#E6EBF2] dark:border-slate-800 px-4 py-3 text-xs"
                 >
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                      <span className="font-mono text-[11px] font-semibold text-[#0A4AA8] dark:text-sky-400">
                         {file.course_code}
                       </span>
                       {file.regulation && <Badge variant="neutral">{file.regulation}</Badge>}
-                      <span className="text-[11px] text-slate-400">{formatFileSize(file.size)}</span>
+                      <span className="text-[11px] text-[#8A94A6] tabular-nums">
+                        {formatFileSize(file.size)}
+                      </span>
                     </div>
-                    <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    <p className="font-semibold text-[#111827] dark:text-slate-100 truncate">
                       {file.title}
                     </p>
-                    <p className="text-slate-500">{file.course_name}</p>
+                    <p className="text-[#5B6475]">{file.course_name}</p>
                   </div>
-                  {safeUrl ? (
-                    <a
-                      href={safeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 shrink-0"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Open PDF
-                    </a>
-                  ) : (
-                    <span className="text-[11px] text-slate-400 shrink-0">Unavailable</span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isDemo ? (
+                      <Badge variant="warning">Demo only — real PDFs load when signed in</Badge>
+                    ) : safeUrl ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreview({ url: safeUrl, title: file.title })}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8EEF9] px-3 py-1.5 text-xs font-semibold text-[#05245F] hover:bg-[#DCE8FA] cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Preview
+                        </button>
+                        <a
+                          href={safeUrl}
+                          download
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </a>
+                      </>
+                    ) : (
+                      <Badge variant="neutral">Unavailable</Badge>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -158,8 +219,8 @@ export function ResourcesPage() {
 
       {/* PYQ */}
       <Card className="space-y-4">
-        <h2 className="text-sm font-semibold inline-flex items-center gap-2">
-          <BookOpen className="h-4 w-4 text-indigo-500" />
+        <h2 className="text-sm font-bold text-[#05245F] dark:text-white inline-flex items-center gap-2">
+          <BookOpen className="h-4 w-4 text-[#0A4AA8]" />
           Previous Year Question Papers (PYQ)
         </h2>
         {pyqQ.isLoading ? (
@@ -170,32 +231,78 @@ export function ResourcesPage() {
           <EmptyState title="No PYQ bundles available" />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {(pyqQ.data || []).map((item, idx) => (
-              <div
-                key={`${item.subject_id || idx}`}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">
-                    {item.course_code || `ID ${item.subject_id}`}
-                  </span>
-                  {item.merged_version && <Badge variant="neutral">v{String(item.merged_version).replace(/^v/, '')}</Badge>}
+            {(pyqQ.data || []).map((item, idx) => {
+              const pyqUrl = isDemo
+                ? null
+                : safeProxyFileUrl(
+                    item.download_url || (typeof item.url === 'string' ? item.url : null)
+                  );
+              const title = item.course_name || item.title || 'Question Paper Bundle';
+              return (
+                <div
+                  key={`${item.subject_id || idx}`}
+                  className="rounded-2xl border border-[#E6EBF2] dark:border-slate-800 p-4 space-y-2 text-xs flex flex-col justify-between"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-[#0A4AA8] dark:text-sky-400">
+                        {item.course_code || `ID ${item.subject_id}`}
+                      </span>
+                      {item.merged_version && (
+                        <Badge variant="neutral">
+                          v{String(item.merged_version).replace(/^v/, '')}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="font-semibold text-[#111827] dark:text-slate-100">{title}</p>
+                    <div className="text-[11px] text-[#5B6475] space-y-0.5 tabular-nums">
+                      <p>
+                        {item.paper_count ?? '—'} papers · {item.page_count ?? '—'} pages
+                      </p>
+                      <p>Latest: {item.latest_session || '—'}</p>
+                      <p>Updated: {formatShortDate(item.updated_at)}</p>
+                    </div>
+                  </div>
+                  <div className="pt-2 flex flex-wrap items-center gap-2">
+                    {isDemo ? (
+                      <Badge variant="warning">Demo only — real PDFs load when signed in</Badge>
+                    ) : pyqUrl ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreview({ url: pyqUrl, title })}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#E8EEF9] px-2.5 py-1.5 text-xs font-semibold text-[#05245F] hover:bg-[#DCE8FA] cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Preview
+                        </button>
+                        <a
+                          href={pyqUrl}
+                          download
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#05245F] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </a>
+                      </>
+                    ) : (
+                      <Badge variant="neutral">File link available after live check</Badge>
+                    )}
+                  </div>
                 </div>
-                <p className="font-semibold text-slate-800 dark:text-slate-100">
-                  {item.course_name || item.title || 'Question Paper Bundle'}
-                </p>
-                <div className="text-[11px] text-slate-500 space-y-0.5">
-                  <p>
-                    {item.paper_count ?? '—'} papers · {item.page_count ?? '—'} pages
-                  </p>
-                  <p>Latest: {item.latest_session || '—'}</p>
-                  <p>Updated: {formatShortDate(item.updated_at)}</p>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
+
+      {preview && (
+        <PdfPreviewModal
+          url={preview.url}
+          title={preview.title}
+          onClose={() => setPreview(null)}
+        />
+      )}
     </div>
   );
 }

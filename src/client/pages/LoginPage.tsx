@@ -192,7 +192,7 @@ export function LoginPage() {
               <ChevronRight className="h-5 w-5 text-[#8A94A6] shrink-0" />
             </button>
 
-            {demoEnabled && (
+            {import.meta.env.VITE_ENABLE_DEMO_ACCOUNT === 'true' && demoEnabled && (
               <div className="pt-3 space-y-2.5">
                 <div className="relative flex items-center justify-center">
                   <div className="w-full border-t border-[#E3E8F0]" />

@@ -1,13 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, type PortalRepository } from '../lib/api';
-import {
-  createDemoSession,
-  DEMO_SESSION_KEY,
-  demoRepository,
-  isDemoAccountEnabled,
-} from '../lib/demo';
 import type { SessionResponse, Ward } from '../../shared/schemas';
+
+const DEMO_SESSION_KEY = 'cvr_demo_session';
+const DEMO_BUILD_ENABLED = import.meta.env.VITE_ENABLE_DEMO_ACCOUNT === 'true';
+
+type DemoModule = typeof import('../lib/demo');
 
 interface AuthContextValue {
   repo: PortalRepository;
@@ -30,14 +29,21 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function readStoredDemo(): SessionResponse | null {
-  if (!isDemoAccountEnabled()) return null;
+async function loadDemoModule(): Promise<DemoModule | null> {
+  if (import.meta.env.VITE_ENABLE_DEMO_ACCOUNT === 'true') {
+    return import('../lib/demo');
+  }
+  return null;
+}
+
+function readStoredDemoType(): 'student' | 'parent' | null {
+  if (import.meta.env.VITE_ENABLE_DEMO_ACCOUNT !== 'true') return null;
   try {
     const raw = sessionStorage.getItem(DEMO_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { accountType?: 'student' | 'parent' };
     if (parsed.accountType === 'student' || parsed.accountType === 'parent') {
-      return createDemoSession(parsed.accountType);
+      return parsed.accountType;
     }
   } catch {
     // Ignore storage issues
@@ -47,25 +53,42 @@ function readStoredDemo(): SessionResponse | null {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  const demoEnabled = isDemoAccountEnabled();
+  const demoEnabled = DEMO_BUILD_ENABLED;
 
-  const initialDemo = useMemo(() => readStoredDemo(), []);
-  const [isDemo, setIsDemo] = useState<boolean>(Boolean(initialDemo));
-  const [authenticated, setAuthenticated] = useState<boolean>(Boolean(initialDemo));
-  const [accountType, setAccountType] = useState<'student' | 'parent'>(
-    initialDemo?.account_type || 'student'
-  );
-  const [wards, setWards] = useState<Ward[]>(initialDemo?.wards || []);
-  const [activeRoll, setActiveRoll] = useState<string>(initialDemo?.wards?.[0]?.roll_number || '');
-  const [sessionChecked, setSessionChecked] = useState<boolean>(Boolean(initialDemo));
+  const [demoMod, setDemoMod] = useState<DemoModule | null>(null);
+  const [isDemo, setIsDemo] = useState<boolean>(false);
+  const [authenticated, setAuthenticated] = useState<boolean>(false);
+  const [accountType, setAccountType] = useState<'student' | 'parent'>('student');
+  const [wards, setWards] = useState<Ward[]>([]);
+  const [activeRoll, setActiveRoll] = useState<string>('');
+  const [sessionChecked, setSessionChecked] = useState<boolean>(false);
   const [showPercentagesOverride, setShowPercentagesOverride] = useState<boolean>(true);
 
   useEffect(() => {
-    if (isDemo) return;
     let cancelled = false;
-    api
-      .getSession()
-      .then((session) => {
+
+    async function bootstrap() {
+      if (import.meta.env.VITE_ENABLE_DEMO_ACCOUNT === 'true') {
+        const storedType = readStoredDemoType();
+        if (storedType) {
+          const mod = await loadDemoModule();
+          if (cancelled) return;
+          if (mod) {
+            const session = mod.createDemoSession(storedType);
+            setDemoMod(mod);
+            setIsDemo(true);
+            setAuthenticated(true);
+            setAccountType(storedType);
+            setWards(session.wards);
+            setActiveRoll(session.wards[0]?.roll_number || '');
+            setSessionChecked(true);
+            return;
+          }
+        }
+      }
+
+      try {
+        const session = await api.getSession();
         if (cancelled) return;
         if (session.authenticated) {
           setAuthenticated(true);
@@ -74,19 +97,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setActiveRoll((prev) => prev || session.wards[0].roll_number);
           }
         }
-      })
-      .catch(() => {
+      } catch {
         // Stay logged out on error — never fall back to demo
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setSessionChecked(true);
-      });
+      }
+    }
+
+    void bootstrap();
     return () => {
       cancelled = true;
     };
-  }, [isDemo]);
+  }, []);
 
-  const repo: PortalRepository = isDemo && demoEnabled ? demoRepository : api;
+  const repo: PortalRepository =
+    isDemo && demoEnabled && demoMod ? demoMod.demoRepository : api;
 
   const completeLogin = useCallback((session: SessionResponse) => {
     try {
@@ -95,6 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Ignore
     }
     setIsDemo(false);
+    setDemoMod(null);
     setAuthenticated(session.authenticated);
     setAccountType(session.account_type || 'student');
     setWards(session.wards || []);
@@ -104,22 +130,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const enterDemo = useCallback(
     (type: 'student' | 'parent') => {
-      if (!demoEnabled) return;
-      const session = createDemoSession(type);
-      try {
-        sessionStorage.setItem(DEMO_SESSION_KEY, JSON.stringify({ accountType: type }));
-      } catch {
-        // Ignore
-      }
-      queryClient.clear();
-      setIsDemo(true);
-      setAuthenticated(true);
-      setAccountType(type);
-      setWards(session.wards);
-      setActiveRoll(session.wards[0]?.roll_number || '');
-      setSessionChecked(true);
+      if (import.meta.env.VITE_ENABLE_DEMO_ACCOUNT !== 'true') return;
+      void loadDemoModule().then((mod) => {
+        if (!mod) return;
+        const session = mod.createDemoSession(type);
+        try {
+          sessionStorage.setItem(DEMO_SESSION_KEY, JSON.stringify({ accountType: type }));
+        } catch {
+          // Ignore
+        }
+        queryClient.clear();
+        setDemoMod(mod);
+        setIsDemo(true);
+        setAuthenticated(true);
+        setAccountType(type);
+        setWards(session.wards);
+        setActiveRoll(session.wards[0]?.roll_number || '');
+        setSessionChecked(true);
+      });
     },
-    [demoEnabled, queryClient]
+    [queryClient]
   );
 
   const exitDemo = useCallback(() => {
@@ -130,6 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     queryClient.clear();
     setIsDemo(false);
+    setDemoMod(null);
     setAuthenticated(false);
     setWards([]);
     setActiveRoll('');
