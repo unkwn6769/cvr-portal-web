@@ -40,33 +40,55 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
 
   const app = new Hono();
 
-  // Security headers across all responses
-  app.use(
-    '*',
-    secureHeaders({
-      referrerPolicy: 'no-referrer',
-      xContentTypeOptions: 'nosniff',
-      xFrameOptions: 'DENY',
-      permissionsPolicy: {
-        camera: [],
-        microphone: [],
-        geolocation: [],
-      },
-      contentSecurityPolicy: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", 'data:', 'blob:'],
-        fontSrc: ["'self'", 'data:'],
-        connectSrc: ["'self'"],
-        objectSrc: ["'none'"],
-        baseUri: ["'self'"],
-        frameAncestors: ["'none'"],
-        formAction: ["'self'"],
-        frameSrc: ["'self'", 'about:'],
-      },
-    })
-  );
+  const baseCsp = {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'"],
+    styleSrc: ["'self'", "'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:', 'blob:'],
+    fontSrc: ["'self'", 'data:'],
+    connectSrc: ["'self'"],
+    objectSrc: ["'none'"],
+    baseUri: ["'self'"],
+    frameAncestors: ["'none'"],
+    formAction: ["'self'"],
+    frameSrc: ["'self'", 'about:'],
+  };
+
+  const defaultSecurityHeaders = secureHeaders({
+    referrerPolicy: 'no-referrer',
+    xContentTypeOptions: 'nosniff',
+    xFrameOptions: 'DENY',
+    permissionsPolicy: {
+      camera: [],
+      microphone: [],
+      geolocation: [],
+    },
+    contentSecurityPolicy: baseCsp,
+  });
+
+  const fileSecurityHeaders = secureHeaders({
+    referrerPolicy: 'no-referrer',
+    xContentTypeOptions: 'nosniff',
+    xFrameOptions: 'SAMEORIGIN',
+    permissionsPolicy: {
+      camera: [],
+      microphone: [],
+      geolocation: [],
+    },
+    contentSecurityPolicy: {
+      ...baseCsp,
+      frameAncestors: ["'self'"],
+    },
+  });
+
+  // Security headers across all responses (allow same-origin iframe framing only on /api/files/*)
+  app.use('*', (c, next) => {
+    const pathname = new URL(c.req.url).pathname;
+    if (pathname.startsWith('/api/files/')) {
+      return fileSecurityHeaders(c, next);
+    }
+    return defaultSecurityHeaders(c, next);
+  });
 
   // Zero-PII structured request logger: records ONLY { ts, method, routeTemplate, status, latencyMs }
   app.use('*', async (c, next) => {
@@ -440,6 +462,10 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
       return c.json(result.error, 403);
     }
 
+    if (result.status === 401 && !result.newToken) {
+      clearSessionCookie(c, config);
+    }
+
     if (!result.ok && result.error) {
       if (result.error.retryAfter) {
         c.header('Retry-After', String(result.error.retryAfter));
@@ -450,10 +476,6 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     const featureDisabled = result.headers.get('x-feature-disabled');
     if (featureDisabled) {
       c.header('x-feature-disabled', featureDisabled);
-    }
-
-    if (result.status === 401) {
-      clearSessionCookie(c, config);
     }
 
     return c.json(result.data, result.status as 200 | 201 | 400 | 401 | 403 | 404 | 429 | 500);
@@ -514,6 +536,9 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     }
 
     if (!upstreamRes.ok) {
+      if (upstreamRes.status === 401 && !rotatedToken) {
+        clearSessionCookie(c, config);
+      }
       return c.json(
         { code: 'FILE_ERROR', message: 'Requested file could not be loaded.' },
         upstreamRes.status as 401 | 403 | 404 | 502
@@ -531,20 +556,16 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
       );
     }
 
-    const outHeaders = new Headers();
-    outHeaders.set('Content-Type', isPdf ? 'application/pdf' : contentType.split(';')[0].trim());
-    outHeaders.set('X-Content-Type-Options', 'nosniff');
-    outHeaders.set('Cache-Control', isPdf ? 'private, no-store' : 'private, max-age=300');
+    c.header('Content-Type', isPdf ? 'application/pdf' : contentType.split(';')[0].trim());
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Cache-Control', isPdf ? 'private, no-store' : 'private, max-age=300');
 
     const disposition = upstreamRes.headers.get('content-disposition');
     if (disposition && /^(inline|attachment)/i.test(disposition)) {
-      outHeaders.set('Content-Disposition', disposition);
+      c.header('Content-Disposition', disposition);
     }
 
-    return new Response(upstreamRes.body, {
-      status: 200,
-      headers: outHeaders,
-    });
+    return c.newResponse(upstreamRes.body, 200);
   });
 
   // Real 404 for unknown /api/* routes
