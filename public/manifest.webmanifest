@@ -1,0 +1,18 @@
+{
+  "name": "CVR Portal — Unofficial Student & Parent Client",
+  "short_name": "CVR Portal",
+  "description": "Unofficial stateless student and parent portal client for CVR College of Engineering.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

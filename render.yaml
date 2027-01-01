@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: cvr-portal
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: PORT
+        value: "3000"
+      - key: CVR_API_BASE_URL
+        value: https://communicator.cvr.ac.in
+      - key: CVR_APP_KEY
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: SEMESTER_RESULTS_PATH
+        value: /api/v1/students/{roll}/results/semester
+      - key: VITE_ENABLE_DEMO_ACCOUNT
+        value: "false"

@@ -1,0 +1,95 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthProvider } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
+import { ProtectedRoute } from './components/ProtectedRoute';
+import { ApiClientError } from './lib/api';
+import { LoginPage } from './pages/LoginPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { AttendancePage } from './pages/AttendancePage';
+import { ResultsPage } from './pages/ResultsPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { AssignmentsPage } from './pages/AssignmentsPage';
+import { LibraryPage } from './pages/LibraryPage';
+import { ExamsPage } from './pages/ExamsPage';
+import { HallTicketsPage } from './pages/HallTicketsPage';
+import { TimetablePage } from './pages/TimetablePage';
+import { ResourcesPage } from './pages/ResourcesPage';
+import { EventsPage } from './pages/EventsPage';
+import { CircularsPage } from './pages/CircularsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { FeesPage } from './pages/FeesPage';
+import { MentorPage } from './pages/MentorPage';
+import { LeavePage } from './pages/LeavePage';
+import { LateEntriesPage } from './pages/LateEntriesPage';
+import { RemedialPage } from './pages/RemedialPage';
+import { GrievancesPage } from './pages/GrievancesPage';
+import { HostelPage } from './pages/HostelPage';
+import { IdCardPage } from './pages/IdCardPage';
+import { CalendarPage } from './pages/CalendarPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60 * 1000,
+      refetchOnWindowFocus: false,
+      retry: (failureCount, error) => {
+        // Never auto-retry auth, policy-gate, blocked account, or rate-limit errors
+        if (error instanceof ApiClientError) {
+          if (
+            error.status === 401 ||
+            error.status === 403 ||
+            error.status === 429 ||
+            error.code === 'ACCOUNT_BLOCKED'
+          ) {
+            return false;
+          }
+        }
+        return failureCount < 1;
+      },
+    },
+  },
+});
+
+export function App() {
+  return (
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
+              <Route path="/attendance" element={<ProtectedRoute><AttendancePage /></ProtectedRoute>} />
+              <Route path="/results" element={<ProtectedRoute><ResultsPage /></ProtectedRoute>} />
+              <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
+              <Route path="/assignments" element={<ProtectedRoute><AssignmentsPage /></ProtectedRoute>} />
+              <Route path="/library" element={<ProtectedRoute><LibraryPage /></ProtectedRoute>} />
+              <Route path="/exams" element={<ProtectedRoute><ExamsPage /></ProtectedRoute>} />
+              <Route path="/hall-tickets" element={<ProtectedRoute><HallTicketsPage /></ProtectedRoute>} />
+              <Route path="/timetable" element={<ProtectedRoute><TimetablePage /></ProtectedRoute>} />
+              <Route path="/resources" element={<ProtectedRoute><ResourcesPage /></ProtectedRoute>} />
+              <Route path="/events" element={<ProtectedRoute><EventsPage /></ProtectedRoute>} />
+              <Route path="/circulars" element={<ProtectedRoute><CircularsPage /></ProtectedRoute>} />
+              <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
+              <Route path="/fees" element={<ProtectedRoute><FeesPage /></ProtectedRoute>} />
+              <Route path="/services" element={<Navigate to="/fees" replace />} />
+              <Route path="/mentor" element={<ProtectedRoute><MentorPage /></ProtectedRoute>} />
+              <Route path="/leave" element={<ProtectedRoute><LeavePage /></ProtectedRoute>} />
+              <Route path="/late-entries" element={<ProtectedRoute><LateEntriesPage /></ProtectedRoute>} />
+              <Route path="/remedial" element={<ProtectedRoute><RemedialPage /></ProtectedRoute>} />
+              <Route path="/grievances" element={<ProtectedRoute><GrievancesPage /></ProtectedRoute>} />
+              <Route path="/hostel" element={<ProtectedRoute><HostelPage /></ProtectedRoute>} />
+              <Route path="/id-card" element={<ProtectedRoute><IdCardPage /></ProtectedRoute>} />
+              <Route path="/calendar" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
+              <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </BrowserRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
+  );
+}
+export default App;

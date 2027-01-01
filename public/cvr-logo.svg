@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <circle cx="64" cy="64" r="60" fill="#05245F" stroke="#E8A400" stroke-width="4"/>
+  <circle cx="64" cy="64" r="50" fill="none" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="1.5"/>
+  <path d="M64 28L96 44L64 60L32 44L64 28Z" fill="#E8A400"/>
+  <path d="M44 51V69C44 75 53 81 64 81C75 81 84 75 84 69V51L64 61L44 51Z" fill="#FFFFFF" fill-opacity="0.94"/>
+  <text x="64" y="102" text-anchor="middle" fill="#FFFFFF" font-family="Georgia, serif" font-size="16" font-weight="700" letter-spacing="2">CVR</text>
+</svg>

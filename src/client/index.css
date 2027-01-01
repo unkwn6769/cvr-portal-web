@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "CGOmega";
+  src: url("/fonts/CGOmega.ttf") format("truetype");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --cvr-navy: #05245F;
+  --cvr-navy-hover: #0B1F44;
+  --cvr-navy-secondary: #0B2A5C;
+  --cvr-accent: #0A4AA8;
+  --cvr-accent-bright: #1D5FD6;
+  --cvr-bg-top: #FFFFFF;
+  --cvr-bg-bottom: #F5F7FB;
+  --cvr-card: #FFFFFF;
+  --cvr-border: #E6EBF2;
+  --cvr-divider: #E3E8F0;
+  --cvr-tint: #E8EEF9;
+  --cvr-tint-soft: #EEF3FC;
+  --cvr-tint-strong: #DCE8FA;
+  --cvr-text: #111827;
+  --cvr-text-body: #1F2A44;
+  --cvr-text-muted: #5B6475;
+  --cvr-text-subtle: #8A94A6;
+  --cvr-present: #168B72;
+  --cvr-present-dark: #137A63;
+  --cvr-present-bg: #DDF2EC;
+  --cvr-absent: #B42318;
+  --cvr-danger: #DC2626;
+  --cvr-absent-bg: #FDECEA;
+  --cvr-absent-border: #F0C2BF;
+  --cvr-gold: #E8A400;
+  --cvr-gold-border: #E5B53A;
+  --cvr-gold-text: #7A5A00;
+  --cvr-gold-bg: #FFF1D6;
+  --cvr-neutral-bg: #F0F3F8;
+  --cvr-whatsapp: #25D366;
+  --cvr-whatsapp-dark: #128C7E;
+  --cvr-shadow: 0 2px 10px rgba(5, 36, 95, 0.05);
+}
+
+.dark {
+  --cvr-bg-top: #0B1220;
+  --cvr-bg-bottom: #0F172A;
+  --cvr-card: #131C2E;
+  --cvr-border: #1E293B;
+  --cvr-divider: #1E293B;
+  --cvr-tint: #1B2942;
+  --cvr-tint-soft: #162238;
+  --cvr-tint-strong: #223554;
+  --cvr-text: #F1F5F9;
+  --cvr-text-body: #CBD5E1;
+  --cvr-text-muted: #94A3B8;
+  --cvr-text-subtle: #64748B;
+  --cvr-neutral-bg: #1E293B;
+  --cvr-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+@layer base {
+  html {
+    background-color: var(--cvr-bg-bottom);
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--cvr-text);
+    background: linear-gradient(180deg, var(--cvr-bg-top) 0%, var(--cvr-bg-bottom) 100%);
+    min-height: 100vh;
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+}
+
+.font-brand {
+  font-family: "CGOmega", Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cvr-card {
+  background-color: var(--cvr-card);
+  border: 1px solid var(--cvr-border);
+  border-radius: 1rem;
+  box-shadow: var(--cvr-shadow);
+}
+
+.cvr-tile {
+  background-color: var(--cvr-tint);
+  color: var(--cvr-navy);
+}
+
+.dark .cvr-tile {
+  color: #93C5FD;
+}
+
+.glass-card {
+  background-color: var(--cvr-card);
+  border: 1px solid var(--cvr-border);
+  border-radius: 1rem;
+  box-shadow: var(--cvr-shadow);
+}

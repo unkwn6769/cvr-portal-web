@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="28" fill="#0f172a"/>
+  <rect x="10" y="10" width="108" height="108" rx="22" stroke="#38bdf8" stroke-width="4" stroke-opacity="0.35"/>
+  <path d="M64 26L102 45L64 64L26 45L64 26Z" fill="#38bdf8"/>
+  <path d="M40 53.5V74.5C40 81.5 50.7 88 64 88C77.3 88 88 81.5 88 74.5V53.5L64 65.5L40 53.5Z" fill="#e2e8f0" fill-opacity="0.92"/>
+  <path d="M96 48V74" stroke="#f59e0b" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="96" cy="78" r="5" fill="#f59e0b"/>
+  <text x="64" y="109" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" letter-spacing="2">CVR</text>
+</svg>
