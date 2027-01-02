@@ -25,6 +25,76 @@ interface MidRow {
   total: string;
 }
 
+const GRADE_POINT_MAP: Record<string, number> = {
+  O: 10,
+  S: 10,
+  'A+': 9,
+  A: 8,
+  'B+': 7,
+  B: 6,
+  C: 5,
+  P: 4,
+  D: 4,
+  F: 0,
+  AB: 0,
+  ABSENT: 0,
+};
+
+function toNum(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function getYearNumber(semNo: string | number): number {
+  const m = /(\d+)/.exec(String(semNo));
+  const n = m ? Number(m[1]) : 1;
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.ceil(n / 2);
+}
+
+function formatYearSemLabel(semNo: string | number, rawLabel?: string): string {
+  const year = getYearNumber(semNo);
+  const m = /(\d+)/.exec(String(semNo));
+  const n = m ? Number(m[1]) : null;
+  if (rawLabel && rawLabel.toLowerCase().includes('year')) return rawLabel;
+  return `Year ${year} • ${rawLabel || (n ? `Semester ${n}` : `Semester ${semNo}`)}`;
+}
+
+function computeCourseTotal(c: Record<string, unknown>): { value: string; calc: boolean } {
+  const direct = toNum(c.total);
+  if (direct !== null) return { value: String(direct), calc: false };
+  const internal = toNum(c.internal_marks);
+  const external = toNum(c.external_marks);
+  if (internal !== null || external !== null) {
+    return { value: String((internal ?? 0) + (external ?? 0)), calc: true };
+  }
+  return { value: '—', calc: false };
+}
+
+function computeSgpa(courses: unknown[]): number | null {
+  let weightedSum = 0;
+  let totalCredits = 0;
+  for (const raw of courses) {
+    if (!raw || typeof raw !== 'object') continue;
+    const c = raw as Record<string, unknown>;
+    const credits = toNum(c.credits) ?? 0;
+    if (credits <= 0) continue;
+    const gpDirect = toNum(c.grade_points ?? c.grade_point);
+    const gradeKey = String(c.grade ?? '').trim().toUpperCase();
+    const gp = gpDirect !== null ? gpDirect : GRADE_POINT_MAP[gradeKey];
+    if (typeof gp === 'number' && Number.isFinite(gp)) {
+      weightedSum += credits * gp;
+      totalCredits += credits;
+    }
+  }
+  if (totalCredits <= 0) return null;
+  return weightedSum / totalCredits;
+}
+
 function unwrapSemesters(raw: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(raw)) return raw as Array<Record<string, unknown>>;
   if (!raw || typeof raw !== 'object') return [];
@@ -40,9 +110,17 @@ function normalizeMidRow(raw: unknown): MidRow | null {
   const o = raw as Record<string, unknown>;
   const code = String(o.code ?? o.course_code ?? o.subject_code ?? '').trim();
   const name = String(o.name ?? o.course_name ?? o.subject_name ?? o.subject ?? code).trim();
-  const mid = String(o.mid ?? o.mid_marks ?? o.marks ?? o.internal_marks ?? '—');
-  const assign = String(o.assign ?? o.assignment ?? o.assignment_marks ?? '—');
-  const total = String(o.total ?? o.total_marks ?? mid);
+  const midNum = toNum(o.mid ?? o.mid_marks ?? o.marks ?? o.internal_marks);
+  const assignNum = toNum(o.assign ?? o.assignment ?? o.assignment_marks);
+  const totalNum = toNum(o.total ?? o.total_marks);
+  const mid = midNum !== null ? String(midNum) : String(o.mid ?? o.mid_marks ?? o.marks ?? '—');
+  const assign = assignNum !== null ? String(assignNum) : String(o.assign ?? o.assignment ?? '—');
+  const total =
+    totalNum !== null
+      ? String(totalNum)
+      : midNum !== null || assignNum !== null
+        ? String((midNum ?? 0) + (assignNum ?? 0))
+        : mid;
   const status = String(o.status ?? 'Published');
   if (!code && !name) return null;
   return { code: code || '—', name: name || code, mid, assign, total, status };
@@ -81,24 +159,57 @@ export function ResultsPage() {
   });
 
   const semesters = useMemo(() => {
-    const direct = semesterQ.data?.semesters;
-    if (Array.isArray(direct) && direct.length > 0) return direct;
-    const unwrapped = unwrapSemesters(semesterQ.data);
-    return unwrapped.map((u, idx) => ({
-      sem_no: (u.sem_no ?? u.semester ?? idx + 1) as string | number,
-      label: typeof u.label === 'string' ? u.label : `Semester ${u.sem_no ?? u.semester ?? idx + 1}`,
-      sgpa: typeof u.sgpa === 'number' ? u.sgpa : null,
-      cgpa: typeof u.cgpa === 'number' ? u.cgpa : null,
-      withheld: Boolean(u.withheld),
-      courses: Array.isArray(u.courses)
+    const rawList =
+      Array.isArray(semesterQ.data?.semesters) && semesterQ.data.semesters.length > 0
+        ? (semesterQ.data.semesters as Array<Record<string, unknown>>)
+        : unwrapSemesters(semesterQ.data);
+
+    return rawList.map((u, idx) => {
+      const semNo = (u.sem_no ?? u.semester ?? idx + 1) as string | number;
+      const courses = Array.isArray(u.courses)
         ? u.courses
         : Array.isArray(u.subjects)
           ? u.subjects
-          : [],
-    }));
+          : [];
+      const apiSgpa = toNum(u.sgpa);
+      const calcSgpa = apiSgpa === null ? computeSgpa(courses) : null;
+      const apiCgpa = toNum(u.cgpa);
+      return {
+        sem_no: semNo,
+        year: getYearNumber(semNo),
+        label: formatYearSemLabel(
+          semNo,
+          typeof u.label === 'string' ? u.label : undefined
+        ),
+        sgpa: apiSgpa ?? calcSgpa,
+        sgpaIsCalc: apiSgpa === null && calcSgpa !== null,
+        cgpa: apiCgpa,
+        withheld: Boolean(u.withheld),
+        courses,
+      };
+    });
   }, [semesterQ.data]);
 
+  const hasYear2Plus = useMemo(
+    () => semesters.some((s) => s.year >= 2),
+    [semesters]
+  );
+
+  const derivedCgpa = useMemo(() => {
+    if (toNum(semesterQ.data?.cgpa) !== null) {
+      return { value: toNum(semesterQ.data?.cgpa)!, calc: false };
+    }
+    const allCourses = semesters.flatMap((s) => s.courses);
+    const val = computeSgpa(allCourses);
+    return val !== null ? { value: val, calc: true } : null;
+  }, [semesterQ.data?.cgpa, semesters]);
+
   const activeSem = semesters[semIdx] || semesters[0];
+  const activeCgpa =
+    activeSem?.cgpa != null
+      ? { value: activeSem.cgpa, calc: false }
+      : derivedCgpa;
+
   const isSem404 = semesterQ.error instanceof ApiClientError && semesterQ.error.status === 404;
 
   const midRows: MidRow[] = useMemo(() => {
@@ -125,10 +236,24 @@ export function ResultsPage() {
     return [];
   }, [midQ.data, subTab]);
 
+  const derivedBacklogCount = useMemo(() => {
+    const apiCount = backlogsQ.data?.pending_count;
+    if (typeof apiCount === 'number' && apiCount > 0) return apiCount;
+    let failed = 0;
+    for (const s of semesters) {
+      for (const raw of s.courses) {
+        if (!raw || typeof raw !== 'object') continue;
+        const g = String((raw as Record<string, unknown>).grade ?? '').trim().toUpperCase();
+        if (g === 'F' || g === 'AB' || g === 'ABSENT') failed += 1;
+      }
+    }
+    return apiCount ?? failed;
+  }, [backlogsQ.data?.pending_count, semesters]);
+
   const chartData = [...semesters]
     .reverse()
     .filter((s) => typeof s.sgpa === 'number')
-    .map((s) => ({ name: `Sem ${s.sem_no}`, sgpa: s.sgpa, cgpa: s.cgpa }));
+    .map((s) => ({ name: `Y${s.year} S${s.sem_no}`, sgpa: s.sgpa, cgpa: s.cgpa }));
 
   return (
     <div className="space-y-4">
@@ -136,7 +261,7 @@ export function ResultsPage() {
         variant="soft"
         options={[
           { id: 'semester', label: 'Semester-wise' },
-          { id: 'backlogs', label: 'Backlogs', count: backlogsQ.data?.pending_count ?? 0 },
+          { id: 'backlogs', label: 'Backlogs', count: derivedBacklogCount },
         ]}
         value={mainTab}
         onChange={setMainTab}
@@ -152,13 +277,19 @@ export function ResultsPage() {
             {semesters.length > 0 ? (
               semesters.map((s, idx) => (
                 <option key={String(s.sem_no)} value={idx}>
-                  {s.label || `Semester ${s.sem_no}`}
+                  {s.label}
                 </option>
               ))
             ) : (
-              <option value={0}>Current Semester</option>
+              <option value={0}>Year 1 • Current Semester</option>
             )}
           </select>
+
+          {!semesterQ.isLoading && !hasYear2Plus && (
+            <StatusNotice tone="info" title="Year context">
+              No Year 2 / Semester 3+ results returned by CVR API yet.
+            </StatusNotice>
+          )}
 
           <SegmentedTabs
             options={[
@@ -237,21 +368,31 @@ export function ResultsPage() {
               ) : !activeSem ? (
                 <EmptyState
                   title="No semester end results available"
-                  description="Check Mid 1, Mid 2, or Settings → Diagnostics for upstream response details."
+                  description="No Year 2 / Semester 3+ results returned by CVR API yet. Check Mid 1, Mid 2, or Settings → Diagnostics."
                 />
               ) : (
                 <>
                   <div className="grid grid-cols-2 gap-3">
-                    <Card className="text-center py-4">
-                      <p className="text-xs text-[#5B6475]">SGPA</p>
+                    <Card className="text-center py-4 space-y-1">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <p className="text-xs text-[#5B6475]">SGPA</p>
+                        {activeSem.sgpaIsCalc && (
+                          <Badge variant="info" className="text-[9px] px-1.5 py-0">Calc.</Badge>
+                        )}
+                      </div>
                       <p className="text-2xl font-bold text-[#05245F] tabular-nums">
                         {activeSem.sgpa != null ? activeSem.sgpa.toFixed(2) : '—'}
                       </p>
                     </Card>
-                    <Card className="text-center py-4">
-                      <p className="text-xs text-[#5B6475]">CGPA</p>
+                    <Card className="text-center py-4 space-y-1">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <p className="text-xs text-[#5B6475]">CGPA</p>
+                        {activeCgpa?.calc && (
+                          <Badge variant="info" className="text-[9px] px-1.5 py-0">Calc.</Badge>
+                        )}
+                      </div>
                       <p className="text-2xl font-bold text-[#168B72] tabular-nums">
-                        {activeSem.cgpa != null ? activeSem.cgpa.toFixed(2) : '—'}
+                        {activeCgpa != null ? activeCgpa.value.toFixed(2) : '—'}
                       </p>
                     </Card>
                   </div>
@@ -289,6 +430,7 @@ export function ResultsPage() {
                       <tbody className="divide-y divide-[#E3E8F0]">
                         {(activeSem.courses || []).map((courseRaw, idx) => {
                           const c = courseRaw as Record<string, unknown>;
+                          const computedTotal = computeCourseTotal(c);
                           return (
                             <tr key={String(c.code || idx)}>
                               <td className="px-4 py-3">
@@ -297,9 +439,16 @@ export function ResultsPage() {
                               </td>
                               <td className="px-2 py-3 text-right tabular-nums">{String(c.internal_marks ?? '—')}</td>
                               <td className="px-2 py-3 text-right tabular-nums">{String(c.external_marks ?? '—')}</td>
-                              <td className="px-2 py-3 text-right font-bold tabular-nums">{String(c.total ?? '—')}</td>
+                              <td className="px-2 py-3 text-right font-bold tabular-nums">
+                                <span>{computedTotal.value}</span>
+                                {computedTotal.calc && (
+                                  <span className="ml-1 text-[9px] font-semibold text-[#0A4AA8]">Calc.</span>
+                                )}
+                              </td>
                               <td className="px-2 py-3 text-center">
-                                <Badge variant={c.grade === 'F' ? 'absent' : 'present'}>{String(c.grade || '—')}</Badge>
+                                <Badge variant={c.grade === 'F' || c.grade === 'AB' ? 'absent' : 'present'}>
+                                  {String(c.grade || '—')}
+                                </Badge>
                               </td>
                               <td className="px-4 py-3 text-right tabular-nums">{String(c.credits ?? '—')}</td>
                             </tr>
@@ -319,7 +468,7 @@ export function ResultsPage() {
         <div className="space-y-4">
           <Card className="space-y-3">
             <h2 className="text-sm font-bold text-[#05245F]">
-              Pending Backlogs ({backlogsQ.data?.pending_count ?? 0})
+              Pending Backlogs ({derivedBacklogCount})
             </h2>
             {(backlogsQ.data?.courses || []).length === 0 ? (
               <EmptyState title="Zero pending backlogs" />

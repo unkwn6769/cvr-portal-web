@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Card, EmptyState, ErrorBanner, Skeleton } from '../components/ui';
+import { ErpEmbedPanel } from '../components/ErpEmbedPanel';
 import { formatIstDate } from '../lib/time';
 import { formatCurrencyInr } from '../lib/utils';
 
@@ -168,6 +169,9 @@ export function FeesPage() {
                 )}
               </div>
             </Card>
+          )}
+          {fallbackLink && secondsLeft > 0 && (
+            <ErpEmbedPanel url={fallbackLink.url} title="CVR Fee Payment Portal" />
           )}
 
           {/* Fee Breakdown */}

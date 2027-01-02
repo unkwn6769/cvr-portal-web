@@ -55,6 +55,7 @@ const STUDENT_TILES: TileItem[] = [
 
 const ACADEMICS_TILES: TileItem[] = [
   { label: 'Attendance', to: '/attendance', icon: CalendarCheck, flag: 'attendance_daily' },
+  { label: 'Simulator', to: '/simulator', icon: RotateCcw },
   { label: 'Timetable', to: '/timetable', icon: Calendar, flag: 'class_timetable' },
   { label: 'Results', to: '/results', icon: Award, flag: 'results_semester' },
   { label: 'Assignments', to: '/assignments', icon: FileText, flag: 'assignments' },

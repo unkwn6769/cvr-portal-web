@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   ChevronLeft,
   ChevronRight,
+  Info,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Undo2,
   X,
 } from 'lucide-react';
@@ -14,11 +17,9 @@ import {
   clearOverrides,
   computeOverrideDeltas,
   cycleEditableStatus,
-  getNextWorkingDays,
   loadOverrides,
   loadSemesterConfig,
   saveOverrides,
-  saveSemesterConfig,
   slotOverrideKey,
   slotToEditableStatus,
   type EditableStatus,
@@ -27,8 +28,6 @@ import {
 } from '../lib/attendanceOverrides';
 import { formatDayHeading, getIstClock, getMonthRange } from '../lib/time';
 import { Badge, Card, EmptyState, SegmentedTabs, Skeleton } from '../components/ui';
-import { EndOfSemBunksCard } from '../components/attendance/EndOfSemBunksCard';
-import { WhatIfSimulatorCard } from '../components/attendance/WhatIfSimulatorCard';
 
 type Tab = 'overview' | 'subjects';
 
@@ -150,11 +149,6 @@ export function AttendancePage() {
     setOverrides(loadOverrides(activeRoll || 'anon', semesterKey));
   }, [activeRoll, semesterKey]);
 
-  const updateSemConfig = (next: SemesterConfig) => {
-    setSemConfig(next);
-    saveSemesterConfig(activeRoll || 'anon', semesterKey, next);
-  };
-
   const updateOverrides = (next: OverridesMap) => {
     setOverrides(next);
     saveOverrides(activeRoll || 'anon', semesterKey, next);
@@ -260,7 +254,6 @@ export function AttendancePage() {
   );
 
   const hasOverrides = overrideDeltas.modifiedCount > 0 || overrideDeltas.projectedCount > 0;
-  const hasProjections = overrideDeltas.projectedCount > 0;
 
   const presentCount = Math.max(0, apiPresentCount + overrideDeltas.presentDelta);
   const totalCount = Math.max(0, apiTotalCount + overrideDeltas.totalDelta);
@@ -278,14 +271,32 @@ export function AttendancePage() {
           ? semesterQ.data.overall_percentage
           : 0;
 
+  const timetableSlots = useMemo(() => timetableQ.data?.slots || [], [timetableQ.data?.slots]);
+
   const subjectsList = useMemo(() => {
     const apiSubjects = semesterQ.data?.subjects || [];
     if (apiSubjects.length > 0) return apiSubjects;
-    return manualTotals.subjects.map((m) => ({
-      ...m,
-      percentage: m.total > 0 ? (m.attended / m.total) * 100 : 0,
-    }));
-  }, [semesterQ.data?.subjects, manualTotals.subjects]);
+    if (manualTotals.subjects.length > 0) {
+      return manualTotals.subjects.map((m) => ({
+        ...m,
+        percentage: m.total > 0 ? (m.attended / m.total) * 100 : 0,
+      }));
+    }
+    const fromTt = new Map<string, { course_code: string; course_name: string; attended: number; total: number; percentage: number }>();
+    for (const s of timetableSlots) {
+      if (!s.course_code || s.type === 'Break' || s.type === 'Free') continue;
+      if (!fromTt.has(s.course_code)) {
+        fromTt.set(s.course_code, {
+          course_code: s.course_code,
+          course_name: s.course_name || s.course_code,
+          attended: 0,
+          total: 0,
+          percentage: 0,
+        });
+      }
+    }
+    return Array.from(fromTt.values());
+  }, [semesterQ.data?.subjects, manualTotals.subjects, timetableSlots]);
 
   const shiftDate = (delta: number) => {
     const d = new Date(`${selectedDate}T12:00:00Z`);
@@ -294,7 +305,6 @@ export function AttendancePage() {
   };
 
   const daySlots = dailySelectedQ.data?.days?.[0]?.slots || [];
-  const timetableSlots = timetableQ.data?.slots || [];
 
   const monthDaysMap = useMemo(() => {
     const map = new Map<
@@ -381,53 +391,6 @@ export function AttendancePage() {
       },
     };
     updateOverrides(next);
-  };
-
-  const handleApplySimulation = (params: {
-    missDays: number;
-    attendDays: number;
-    sickBufferDays: number;
-    lifePacePercent: number;
-  }) => {
-    // Strip prior projected entries before writing fresh ones
-    const base: OverridesMap = {};
-    for (const [d, ov] of Object.entries(overrides)) {
-      if (ov.source !== 'projected') base[d] = ov;
-    }
-
-    const totalSimDays = params.missDays + params.sickBufferDays + params.attendDays;
-    const targetDates = getNextWorkingDays(
-      clock.dateIso,
-      totalSimDays,
-      semConfig.holidays,
-      semConfig.includeSaturdays
-    );
-
-    const nowIso = new Date().toISOString();
-    const missTotal = params.missDays + params.sickBufferDays;
-
-    targetDates.forEach((dateIso, idx) => {
-      if (idx < missTotal) {
-        base[dateIso] = { dayStatus: 'absent', source: 'projected', updatedAt: nowIso };
-      } else {
-        // Approximate realistic life pace across the attend streak
-        const attendIdx = idx - missTotal;
-        const presentTarget = Math.round(((attendIdx + 1) * params.lifePacePercent) / 100);
-        const prevTarget = Math.round((attendIdx * params.lifePacePercent) / 100);
-        const status: EditableStatus = presentTarget > prevTarget ? 'present' : 'absent';
-        base[dateIso] = { dayStatus: status, source: 'projected', updatedAt: nowIso };
-      }
-    });
-
-    updateOverrides(base);
-  };
-
-  const handleClearProjections = () => {
-    const kept: OverridesMap = {};
-    for (const [d, ov] of Object.entries(overrides)) {
-      if (ov.source !== 'projected') kept[d] = ov;
-    }
-    updateOverrides(kept);
   };
 
   const handleResetToApiData = async () => {
@@ -527,15 +490,22 @@ export function AttendancePage() {
         </div>
       )}
 
-      {/* 1. End-of-Sem Bunks Card (replaces the "12th week" info strip) */}
-      <EndOfSemBunksCard
-        present={presentCount}
-        total={totalCount}
-        todayIso={clock.dateIso}
-        config={semConfig}
-        onChangeConfig={updateSemConfig}
-        usingManualFallback={usingManualFallback}
-      />
+      {/* Link to dedicated Bunk Planner & What-If Simulator page */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#E8EEF9] px-4 py-2.5 text-xs text-[#05245F]">
+        <span className="inline-flex items-center gap-2 font-medium">
+          <Info className="h-4 w-4 shrink-0 text-[#0A4AA8]" />
+          {usingManualFallback
+            ? 'Totals derived from daily attendance logs.'
+            : 'Plan end-of-semester bunks and test what-if scenarios in the dedicated simulator.'}
+        </span>
+        <Link
+          to="/simulator"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] hover:bg-[#0B2A5C] px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Bunks &amp; Simulator
+        </Link>
+      </div>
 
       {tab === 'overview' && (
         <div className="space-y-4">
@@ -560,18 +530,6 @@ export function AttendancePage() {
               </div>
             </Card>
           )}
-
-          {/* 2. What-If Simulator */}
-          <WhatIfSimulatorCard
-            present={presentCount}
-            total={totalCount}
-            targetPercent={semConfig.targetPercent}
-            classesPerDay={semConfig.classesPerDay}
-            subjects={subjectsList}
-            hasProjections={hasProjections}
-            onApplyToCalendar={handleApplySimulation}
-            onClearProjections={handleClearProjections}
-          />
 
           {/* 3. Editable Monthly Calendar */}
           <Card className="space-y-4">
@@ -817,10 +775,26 @@ export function AttendancePage() {
       {tab === 'subjects' && (
         <div className="space-y-3">
           {subjectsList.length === 0 ? (
-            <EmptyState
-              title="No subject-wise attendance yet"
-              description="Once classes are marked for this month or semester, subject counts and percentages will appear here automatically."
-            />
+            <div className="rounded-2xl border border-[#E6EBF2] bg-[#E8EEF9] px-4 py-3 text-xs text-[#05245F] flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <Info className="h-4 w-4 shrink-0 text-[#0A4AA8]" />
+                No subject-wise totals, daily logs, or timetable courses are available yet.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <Link
+                  to="/timetable"
+                  className="rounded-lg bg-white border border-[#D4DFEF] px-2.5 py-1 font-semibold text-[#05245F] hover:bg-[#F5F7FB]"
+                >
+                  Open Timetable
+                </Link>
+                <Link
+                  to="/settings"
+                  className="rounded-lg bg-[#05245F] px-2.5 py-1 font-semibold text-white hover:bg-[#0B2A5C]"
+                >
+                  View Diagnostics
+                </Link>
+              </div>
+            </div>
           ) : (
             subjectsList.map((sub, i) => {
               const pct =

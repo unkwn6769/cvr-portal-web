@@ -8,6 +8,7 @@ import { ApiClientError } from './lib/api';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { AttendancePage } from './pages/AttendancePage';
+import { SimulatorPage } from './pages/SimulatorPage';
 import { ResultsPage } from './pages/ResultsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { AssignmentsPage } from './pages/AssignmentsPage';
@@ -66,6 +67,7 @@ export function App() {
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
                 <Route path="/attendance" element={<ProtectedRoute><AttendancePage /></ProtectedRoute>} />
+                <Route path="/simulator" element={<ProtectedRoute><SimulatorPage /></ProtectedRoute>} />
                 <Route path="/results" element={<ProtectedRoute><ResultsPage /></ProtectedRoute>} />
                 <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
                 <Route path="/assignments" element={<ProtectedRoute><AssignmentsPage /></ProtectedRoute>} />

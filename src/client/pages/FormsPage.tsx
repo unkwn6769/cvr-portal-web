@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Clock, ExternalLink, FileSpreadsheet, Loader2, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Card, ErrorBanner, PageHeader } from '../components/ui';
+import { ErpEmbedPanel } from '../components/ErpEmbedPanel';
 
 export function FormsPage() {
   const { repo, activeRoll } = useAuth();
@@ -99,6 +100,10 @@ export function FormsPage() {
           </div>
         )}
       </Card>
+
+      {fallbackLink && secondsLeft > 0 && (
+        <ErpEmbedPanel url={fallbackLink.url} title="CVR Forms Portal" />
+      )}
 
       <div className="flex items-center gap-2 text-xs text-[#5B6475] px-1">
         <ShieldCheck className="h-4 w-4 text-[#168B72] shrink-0" />

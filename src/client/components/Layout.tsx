@@ -30,6 +30,7 @@ import { classNames } from '../lib/utils';
 const DESKTOP_NAV = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/attendance', label: 'Attendance', icon: CalendarCheck },
+  { to: '/simulator', label: 'Bunk Simulator', icon: GraduationCap },
   { to: '/timetable', label: 'Timetable', icon: Calendar },
   { to: '/results', label: 'Results', icon: GraduationCap },
   { to: '/assignments', label: 'Assignments', icon: FileText },
@@ -46,6 +47,7 @@ const DESKTOP_NAV = [
 
 const ROUTE_TITLES: Record<string, string> = {
   '/attendance': 'Attendance',
+  '/simulator': 'Bunk Simulator',
   '/results': 'Results',
   '/profile': 'Student Profile',
   '/assignments': 'Assignments',

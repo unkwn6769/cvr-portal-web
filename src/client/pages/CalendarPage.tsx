@@ -4,6 +4,81 @@ import { useAuth } from '../context/AuthContext';
 import { Badge, Card, EmptyState, ErrorBanner, Skeleton } from '../components/ui';
 import { formatIstDate } from '../lib/time';
 
+interface NormalizedMilestone {
+  title: string;
+  startDate: string | null;
+  endDate: string | null;
+  category: string | null;
+  description: string | null;
+}
+
+function normalizeMilestone(raw: unknown, idx: number): NormalizedMilestone {
+  if (typeof raw === 'string') {
+    return {
+      title: raw.trim() || `Calendar Entry ${idx + 1}`,
+      startDate: null,
+      endDate: null,
+      category: null,
+      description: null,
+    };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return {
+      title: `Calendar Entry ${idx + 1}`,
+      startDate: null,
+      endDate: null,
+      category: null,
+      description: null,
+    };
+  }
+  const o = raw as Record<string, unknown>;
+  const rawTitle =
+    o.title ?? o.event ?? o.name ?? o.label ?? o.activity ?? o.occasion ?? o.milestone;
+  const rawDesc = typeof o.description === 'string' ? o.description.trim() : null;
+  const titleStr = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  const isGeneric = titleStr.toLowerCase() === 'milestone';
+
+  const title =
+    !isGeneric && titleStr
+      ? titleStr
+      : rawDesc && rawDesc.length <= 80
+        ? rawDesc
+        : typeof o.category === 'string' && o.category.trim()
+          ? o.category.trim()
+          : `Academic Event ${idx + 1}`;
+
+  const startDate =
+    typeof o.start_date === 'string'
+      ? o.start_date
+      : typeof o.date === 'string'
+        ? o.date
+        : typeof o.from === 'string'
+          ? o.from
+          : null;
+  const endDate =
+    typeof o.end_date === 'string'
+      ? o.end_date
+      : typeof o.to === 'string'
+        ? o.to
+        : null;
+  const category =
+    typeof o.type === 'string'
+      ? o.type
+      : typeof o.category === 'string'
+        ? o.category
+        : isGeneric
+          ? 'Milestone'
+          : null;
+
+  return {
+    title,
+    startDate,
+    endDate,
+    category,
+    description: rawDesc && rawDesc !== title ? rawDesc : null,
+  };
+}
+
 export function CalendarPage() {
   const { repo, activeRoll } = useAuth();
 
@@ -14,15 +89,19 @@ export function CalendarPage() {
   });
 
   const raw = query.data;
-  const items: Array<Record<string, unknown>> = Array.isArray(raw)
-    ? (raw as Array<Record<string, unknown>>)
+  const rawItems: unknown[] = Array.isArray(raw)
+    ? raw
     : raw && typeof raw === 'object'
       ? Array.isArray((raw as Record<string, unknown>).events)
-        ? ((raw as Record<string, unknown>).events as Array<Record<string, unknown>>)
+        ? ((raw as Record<string, unknown>).events as unknown[])
         : Array.isArray((raw as Record<string, unknown>).items)
-          ? ((raw as Record<string, unknown>).items as Array<Record<string, unknown>>)
-          : []
+          ? ((raw as Record<string, unknown>).items as unknown[])
+          : Array.isArray((raw as Record<string, unknown>).milestones)
+            ? ((raw as Record<string, unknown>).milestones as unknown[])
+            : []
       : [];
+
+  const items = rawItems.map((it, idx) => normalizeMilestone(it, idx));
 
   return (
     <div className="space-y-4 max-w-2xl mx-auto">
@@ -57,17 +136,30 @@ export function CalendarPage() {
             >
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-[#111827] dark:text-white">
-                  {String(item.title || item.event || item.label || 'Milestone')}
+                  {item.title}
                 </p>
+                {item.description && (
+                  <p className="mt-0.5 text-xs text-[#5B6475] dark:text-slate-400">
+                    {item.description}
+                  </p>
+                )}
                 <p className="mt-0.5 text-xs text-[#5B6475] tabular-nums">
-                  {item.start_date || item.date
-                    ? formatIstDate(String(item.start_date || item.date))
-                    : '—'}
-                  {item.end_date ? ` → ${formatIstDate(String(item.end_date))}` : ''}
+                  {item.startDate ? formatIstDate(item.startDate) : 'Date TBA'}
+                  {item.endDate ? ` → ${formatIstDate(item.endDate)}` : ''}
                 </p>
               </div>
-              {Boolean(item.type || item.category) && (
-                <Badge variant="info">{String(item.type || item.category)}</Badge>
+              {item.category && (
+                <Badge
+                  variant={
+                    item.category.toLowerCase().includes('exam')
+                      ? 'gold'
+                      : item.category.toLowerCase().includes('holiday')
+                        ? 'present'
+                        : 'info'
+                  }
+                >
+                  {item.category}
+                </Badge>
               )}
             </div>
           ))}

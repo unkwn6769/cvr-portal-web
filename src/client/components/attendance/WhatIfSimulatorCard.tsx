@@ -23,7 +23,6 @@ interface WhatIfSimulatorCardProps {
     missDays: number;
     attendDays: number;
     sickBufferDays: number;
-    lifePacePercent: number;
   }) => void;
   onClearProjections: () => void;
 }
@@ -44,7 +43,6 @@ export function WhatIfSimulatorCard({
   const [missNext, setMissNext] = useState(0);
   const [attendAfter, setAttendAfter] = useState(5);
   const [sickBuffer, setSickBuffer] = useState(0);
-  const [lifePace, setLifePace] = useState(85); // % realistic attendance rate on "attend after"
 
   const multiplier = mode === 'days' ? Math.max(1, classesPerDay) : 1;
   const maxMiss = mode === 'days' ? 20 : 60;
@@ -58,11 +56,10 @@ export function WhatIfSimulatorCard({
   const projection = useMemo(() => {
     const missedClasses = missNext * multiplier;
     const sickClasses = sickBuffer * multiplier;
-    const attendPool = attendAfter * multiplier;
-    const effectiveAttendedFromPool = Math.round(attendPool * (lifePace / 100));
+    const attendClasses = attendAfter * multiplier;
 
-    const addedTotal = missedClasses + sickClasses + attendPool;
-    const addedPresent = effectiveAttendedFromPool;
+    const addedTotal = missedClasses + sickClasses + attendClasses;
+    const addedPresent = attendClasses;
 
     const projPresent = present + addedPresent;
     const projTotal = total + addedTotal;
@@ -74,17 +71,15 @@ export function WhatIfSimulatorCard({
     return {
       missedClasses,
       sickClasses,
-      attendPool,
-      effectiveAttendedFromPool,
+      attendClasses,
       projPresent,
       projTotal,
       projPct,
       deltaPct,
       buffer,
     };
-  }, [present, total, currentPct, missNext, attendAfter, sickBuffer, lifePace, multiplier, targetPercent]);
+  }, [present, total, currentPct, missNext, attendAfter, sickBuffer, multiplier, targetPercent]);
 
-  // Subject-wise proportional projection across subjects
   const subjectProjections = useMemo(() => {
     if (subjects.length === 0) return [];
     const totalSubClasses = subjects.reduce((acc, s) => acc + Math.max(0, s.total), 0);
@@ -96,12 +91,11 @@ export function WhatIfSimulatorCard({
     return subjects.map((sub) => {
       const share = totalSubClasses > 0 ? sub.total / weightCount : 1 / subjects.length;
       const subMiss = Math.round(addedMiss * share);
-      const subAttendPool = Math.round(addedAttend * share);
-      const subAttendEffective = Math.round(subAttendPool * (lifePace / 100));
+      const subAttend = Math.round(addedAttend * share);
 
       const basePct = sub.total > 0 ? (sub.attended / sub.total) * 100 : 0;
-      const newAttended = sub.attended + subAttendEffective;
-      const newTotal = sub.total + subMiss + subAttendPool;
+      const newAttended = sub.attended + subAttend;
+      const newTotal = sub.total + subMiss + subAttend;
       const newPct = newTotal > 0 ? (newAttended / newTotal) * 100 : basePct;
 
       return {
@@ -113,7 +107,7 @@ export function WhatIfSimulatorCard({
         delta: newPct - basePct,
       };
     });
-  }, [subjects, missNext, sickBuffer, attendAfter, lifePace, multiplier]);
+  }, [subjects, missNext, sickBuffer, attendAfter, multiplier]);
 
   const applyQuickChip = (miss: number, attend: number) => {
     setMissNext(miss);
@@ -125,7 +119,6 @@ export function WhatIfSimulatorCard({
     setMissNext(0);
     setAttendAfter(0);
     setSickBuffer(0);
-    setLifePace(85);
   };
 
   const handleApply = () => {
@@ -139,7 +132,6 @@ export function WhatIfSimulatorCard({
       missDays,
       attendDays,
       sickBufferDays,
-      lifePacePercent: lifePace,
     });
   };
 
@@ -164,7 +156,7 @@ export function WhatIfSimulatorCard({
               What-If Simulator
             </h3>
             <p className="text-[11px] text-[#5B6475]">
-              Preview misses, recovery streaks, and realistic pace before applying.
+              Preview misses, recovery streaks, and sick-day buffer before applying.
             </p>
           </div>
         </div>
@@ -194,21 +186,21 @@ export function WhatIfSimulatorCard({
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          onClick={() => applyQuickChip(0, mode === 'days' ? 5 : 5)}
+          onClick={() => applyQuickChip(0, 5)}
           className="rounded-full border border-[#E6EBF2] bg-[#E8EEF9] hover:bg-[#DCE8FA] px-3 py-1 text-xs font-semibold text-[#05245F] cursor-pointer tabular-nums"
         >
           +5{unitShort} P
         </button>
         <button
           type="button"
-          onClick={() => applyQuickChip(mode === 'days' ? 2 : 2, 0)}
+          onClick={() => applyQuickChip(2, 0)}
           className="rounded-full border border-[#F3D1CE] bg-[#FDECEC] hover:bg-[#FBD9D7] px-3 py-1 text-xs font-semibold text-[#B42318] cursor-pointer tabular-nums"
         >
           Skip 2{unitShort}
         </button>
         <button
           type="button"
-          onClick={() => applyQuickChip(0, mode === 'days' ? 20 : 20)}
+          onClick={() => applyQuickChip(0, 20)}
           className="rounded-full border border-[#BFE6DC] bg-[#DDF2EC] hover:bg-[#CBEBE2] px-3 py-1 text-xs font-semibold text-[#137A63] cursor-pointer tabular-nums"
         >
           +20{unitShort} P
@@ -280,8 +272,8 @@ export function WhatIfSimulatorCard({
         </div>
       </div>
 
-      {/* Sliders */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+      {/* Sliders (3 controls — Realistic life pace removed) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
         <label className="space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-[#111827] dark:text-slate-200">
@@ -341,26 +333,6 @@ export function WhatIfSimulatorCard({
             value={sickBuffer}
             onChange={(e) => setSickBuffer(Number(e.target.value))}
             className="w-full accent-[#E8A400] cursor-pointer"
-          />
-        </label>
-
-        <label className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-[#111827] dark:text-slate-200">
-              Realistic life pace
-            </span>
-            <span className="font-bold text-[#05245F] dark:text-sky-300 tabular-nums">
-              {lifePace}% rate
-            </span>
-          </div>
-          <input
-            type="range"
-            min={50}
-            max={100}
-            step={5}
-            value={lifePace}
-            onChange={(e) => setLifePace(Number(e.target.value))}
-            className="w-full accent-[#05245F] cursor-pointer"
           />
         </label>
       </div>
