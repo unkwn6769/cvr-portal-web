@@ -366,6 +366,12 @@ export function LoginPage() {
         <p className="text-[11px] text-[#5B6475] dark:text-slate-400 text-center flex items-center justify-center gap-1.5 flex-wrap">
           <ShieldCheck className="h-3.5 w-3.5 text-[#168B72] shrink-0" />
           Unofficial stateless proxy — zero storage of credentials or records.
+          <a
+            href="/landing/"
+            className="font-semibold text-[#0A4AA8] hover:underline"
+          >
+            About &amp; Downloads
+          </a>
           {repoUrl && (
             <a
               href={repoUrl}

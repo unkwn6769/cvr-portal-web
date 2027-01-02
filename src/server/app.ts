@@ -30,6 +30,14 @@ import { isValidRollNumber } from '../shared/endpoints.js';
 import { OtpRequestBodySchema, OtpVerifyBodySchema } from '../shared/schemas.js';
 
 const STATIC_ROOT = resolve(process.cwd(), 'dist');
+const LANDING_ROOT = resolve(process.cwd(), 'landing');
+const LANDING_FILES: Readonly<Record<string, { file: string; contentType: string; cacheControl: string }>> = {
+  '/landing/': { file: 'index.html', contentType: 'text/html; charset=utf-8', cacheControl: 'no-cache' },
+  '/landing/index.html': { file: 'index.html', contentType: 'text/html; charset=utf-8', cacheControl: 'no-cache' },
+  '/landing/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8', cacheControl: 'public, max-age=300' },
+  '/landing/app.js': { file: 'app.js', contentType: 'application/javascript; charset=utf-8', cacheControl: 'public, max-age=300' },
+  '/landing/releases.json': { file: 'releases.json', contentType: 'application/json; charset=utf-8', cacheControl: 'no-store' },
+};
 
 // Track 60s per-roll OTP cooldown ONLY after upstream returns HTTP 200
 const rollCooldownMap = new Map<string, number>();
@@ -646,6 +654,28 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
   app.all('/api/*', (c) => {
     return c.json({ code: 'NOT_FOUND', message: 'API route not found.' }, 404);
   });
+
+  // Standalone marketing & download site mounted on /landing/ (explicit allow-list, before SPA fallback)
+  app.get('/landing', (c) => c.redirect('/landing/', 302));
+  app.get('/landing/*', async (c) => {
+    const reqPath = new URL(c.req.url).pathname;
+    const entry = Object.prototype.hasOwnProperty.call(LANDING_FILES, reqPath)
+      ? LANDING_FILES[reqPath]
+      : undefined;
+    if (!entry) {
+      return c.text('Not Found', 404);
+    }
+    const filePath = resolve(LANDING_ROOT, entry.file);
+    if (!existsSync(filePath)) {
+      return c.text('Not Found', 404);
+    }
+    const body = await readFile(filePath);
+    return c.body(body, 200, {
+      'Content-Type': entry.contentType,
+      'Cache-Control': entry.cacheControl,
+    });
+  });
+  app.all('/landing/*', (c) => c.text('Not Found', 404));
 
   // Serve built SPA static assets from dist/
   if (existsSync(STATIC_ROOT)) {
