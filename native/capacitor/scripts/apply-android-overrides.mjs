@@ -27,7 +27,9 @@ mkdirSync(targetResDir, { recursive: true });
 cpSync(overridesResDir, targetResDir, { recursive: true, force: true });
 console.log('[overrides] Copied res/ assets into', targetResDir);
 
-// 2. Patch app/build.gradle (swiperefreshlayout, work-runtime, buildToolsVersion, optional version overrides, env-gated release signing)
+const hasGoogleServices = existsSync(join(targetAndroidDir, 'app/google-services.json'));
+
+// 2. Patch app/build.gradle (swiperefreshlayout, work-runtime, optional Firebase Messaging, buildToolsVersion, optional version overrides, env-gated release signing)
 const appGradlePath = join(targetAndroidDir, 'app/build.gradle');
 if (existsSync(appGradlePath)) {
   let gradle = readFileSync(appGradlePath, 'utf8');
@@ -42,6 +44,16 @@ if (existsSync(appGradlePath)) {
       /dependencies\s*\{/,
       `dependencies {\n    implementation "androidx.work:work-runtime:2.9.1"`
     );
+  }
+  if (hasGoogleServices && !gradle.includes('com.google.firebase:firebase-messaging')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    implementation platform("com.google.firebase:firebase-bom:33.7.0")\n    implementation "com.google.firebase:firebase-messaging"`
+    );
+    console.log('[overrides] Added Firebase Messaging dependencies (google-services.json detected)');
+  }
+  if (hasGoogleServices && !gradle.includes("apply plugin: 'com.google.gms.google-services'")) {
+    gradle += `\napply plugin: 'com.google.gms.google-services'\n`;
   }
   if (!gradle.includes('buildToolsVersion')) {
     gradle = gradle.replace(
@@ -105,19 +117,30 @@ if (existsSync(appGradlePath)) {
   console.log('[overrides] Patched app/build.gradle');
 }
 
-// 3. Pin subprojects to installed buildToolsVersion 35.0.0 in root android/build.gradle
+// 3. Pin subprojects to installed buildToolsVersion 35.0.0 in root android/build.gradle (and ensure google-services classpath when enabled)
 const rootGradlePath = join(targetAndroidDir, 'build.gradle');
 if (existsSync(rootGradlePath)) {
   let rootGradle = readFileSync(rootGradlePath, 'utf8');
+  let changed = false;
+  if (hasGoogleServices && !rootGradle.includes('com.google.gms:google-services')) {
+    rootGradle = rootGradle.replace(
+      /(buildscript\s*\{[\s\S]*?dependencies\s*\{)/,
+      `$1\n        classpath 'com.google.gms:google-services:4.4.2'`
+    );
+    changed = true;
+  }
   const marker = '// CVR: pin all subprojects to installed buildToolsVersion 35.0.0';
   if (!rootGradle.includes(marker)) {
     rootGradle += `\n${marker}\nsubprojects { sub ->\n    sub.plugins.withId('com.android.library') {\n        sub.android.buildToolsVersion '35.0.0'\n    }\n    sub.plugins.withId('com.android.application') {\n        sub.android.buildToolsVersion '35.0.0'\n    }\n}\n`;
+    changed = true;
+  }
+  if (changed) {
     writeFileSync(rootGradlePath, rootGradle, 'utf8');
     console.log('[overrides] Patched root build.gradle');
   }
 }
 
-// 4. Patch AndroidManifest.xml (INTERNET, REQUEST_INSTALL_PACKAGES, POST_NOTIFICATIONS, disable Android 13+ predictive back exit, FileProvider)
+// 4. Patch AndroidManifest.xml (INTERNET, REQUEST_INSTALL_PACKAGES, POST_NOTIFICATIONS, disable Android 13+ predictive back exit, FileProvider, optional FCM service)
 const manifestPath = join(targetAndroidDir, 'app/src/main/AndroidManifest.xml');
 if (existsSync(manifestPath)) {
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -164,6 +187,20 @@ if (existsSync(manifestPath)) {
     </application>`;
     if (manifest.includes('</application>')) {
       manifest = manifest.replace('</application>', providerXml);
+    }
+  }
+  if (hasGoogleServices && !manifest.includes('CvrFirebaseMessagingService')) {
+    const fcmServiceXml = `
+        <service
+            android:name=".CvrFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+    </application>`;
+    if (manifest.includes('</application>')) {
+      manifest = manifest.replace('</application>', fcmServiceXml);
     }
   }
   writeFileSync(manifestPath, manifest, 'utf8');
@@ -602,6 +639,114 @@ public class BackgroundSyncWorker extends Worker {
 const workerPath = join(javaPackageDir, 'BackgroundSyncWorker.java');
 writeFileSync(workerPath, workerJava, 'utf8');
 console.log('[overrides] Wrote', workerPath);
+
+// 5a2. Write CvrFirebaseMessagingService.java idempotently when google-services.json is present
+if (hasGoogleServices) {
+  const fcmServiceJava = `package ${packageName};
+
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+
+import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+
+import com.google.firebase.messaging.FirebaseMessagingService;
+import com.google.firebase.messaging.RemoteMessage;
+
+import java.util.Map;
+
+public class CvrFirebaseMessagingService extends FirebaseMessagingService {
+    private static final int NOTIF_ID_FCM_UPDATE = 41003;
+
+    @Override
+    public void onNewToken(@NonNull String token) {
+        // Intentionally do not log tokens or PII; topic subscription runs in MainActivity.onCreate()
+    }
+
+    @Override
+    public void onMessageReceived(@NonNull RemoteMessage message) {
+        Context context = getApplicationContext();
+        BackgroundSyncWorker.ensureChannels(context);
+
+        SharedPreferences prefs = context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean(BackgroundSyncWorker.KEY_ENABLED, true);
+        if (!enabled || !BackgroundSyncWorker.hasNotificationPermission(context)) {
+            return;
+        }
+
+        String title = "";
+        String body = "";
+
+        RemoteMessage.Notification notif = message.getNotification();
+        if (notif != null) {
+            if (notif.getTitle() != null) title = notif.getTitle().trim();
+            if (notif.getBody() != null) body = notif.getBody().trim();
+        }
+
+        Map<String, String> data = message.getData();
+        if (title.isEmpty() && data.containsKey("title") && data.get("title") != null) {
+            title = data.get("title").trim();
+        }
+        if (body.isEmpty() && data.containsKey("body") && data.get("body") != null) {
+            body = data.get("body").trim();
+        }
+
+        String version = data.get("version") != null ? data.get("version").trim() : "";
+        String releaseNotes = data.get("releaseNotes") != null ? data.get("releaseNotes").trim() : "";
+
+        if (title.isEmpty()) {
+            title = version.isEmpty()
+                ? "CVR Portal update available"
+                : "CVR Portal v" + version + " available";
+        }
+        if (body.isEmpty()) {
+            if (!releaseNotes.isEmpty()) {
+                body = releaseNotes;
+            } else if (!version.isEmpty()) {
+                body = "Version " + version + " is ready to install.";
+            } else {
+                body = "Open CVR Portal to install the latest update.";
+            }
+        }
+
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.putExtra(BackgroundSyncWorker.EXTRA_TARGET_ROUTE, "/update");
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(context, NOTIF_ID_FCM_UPDATE, intent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(
+            context,
+            BackgroundSyncWorker.CHANNEL_APP_UPDATES
+        )
+            .setSmallIcon(context.getApplicationInfo().icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent);
+
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIF_ID_FCM_UPDATE, builder.build());
+        } catch (SecurityException ignored) {
+            // Permission may have been revoked between check and notify
+        }
+    }
+}
+`;
+  const fcmServicePath = join(javaPackageDir, 'CvrFirebaseMessagingService.java');
+  writeFileSync(fcmServicePath, fcmServiceJava, 'utf8');
+  console.log('[overrides] Wrote', fcmServicePath);
+}
 
 // 5b. Patch MainActivity.java idempotently
 const patchedJava = `package ${packageName};
@@ -1223,6 +1368,18 @@ public class MainActivity extends BridgeActivity {
         }, "cvr-apk-updater").start();
     }
 
+    private void subscribeToAppUpdatesTopic() {
+        try {
+            Class<?> fmClass = Class.forName("com.google.firebase.messaging.FirebaseMessaging");
+            Object instance = fmClass.getMethod("getInstance").invoke(null);
+            if (instance != null) {
+                fmClass.getMethod("subscribeToTopic", String.class).invoke(instance, "app_updates");
+            }
+        } catch (Throwable ignored) {
+            // Firebase Messaging is optional (absent in local builds without google-services.json)
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -1230,6 +1387,7 @@ public class MainActivity extends BridgeActivity {
         BackgroundSyncWorker.ensureChannels(this);
         captureNotificationRoute(getIntent());
         scheduleOrCancelBackgroundSync();
+        subscribeToAppUpdatesTopic();
 
         // Edge-to-edge safe areas with light status/nav bars on #FFFFFF background
         Window window = getWindow();

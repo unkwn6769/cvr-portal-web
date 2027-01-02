@@ -163,6 +163,7 @@ jobs:
         env:
           APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.meta.outputs.version }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
           if [ -f package-lock.json ]; then
@@ -178,6 +179,10 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > android/app/google-services.json
+            echo "Decoded optional google-services.json for FCM."
+          fi
           node scripts/apply-android-overrides.mjs
 
       - name: Decode release keystore into RUNNER_TEMP
@@ -309,8 +314,154 @@ jobs:
           git commit -m "Update releases.json for Android v${RELEASE_VERSION}"
           git push origin main
 
-      - name: Remove temporary keystore
+      - name: Wait briefly for Render /api/app/version rollout
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          URL="https://cvr-portal-m1jm.onrender.com/api/app/version"
+          for i in $(seq 1 12); do
+            LIVE_VERSION="$(curl -fsS --max-time 10 "$URL" 2>/dev/null | node -e "const fs=require('fs');try{const j=JSON.parse(fs.readFileSync(0,'utf8'));process.stdout.write(String(j.latestVersion||''));}catch{}" || true)"
+            if [ "$LIVE_VERSION" = "$EXPECTED_VERSION" ]; then
+              echo "Render /api/app/version is live on v${EXPECTED_VERSION}."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::warning::Render /api/app/version did not report v${EXPECTED_VERSION} within 60s; continuing."
+
+      - name: Send FCM app_updates topic notification (optional)
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_BASE64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BASE64 }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FIREBASE_SERVICE_ACCOUNT_BASE64:-}" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT_BASE64 not set; skipping FCM push."
+            exit 0
+          fi
+          SA_PATH="${RUNNER_TEMP}/firebase-sa.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_BASE64" | tr -d '[:space:]' | base64 -d > "$SA_PATH"
+          if [ ! -s "$SA_PATH" ]; then
+            echo "::warning::Decoded Firebase service account file is empty; skipping FCM push."
+            exit 0
+          fi
+
+          python3 - "$SA_PATH" <<'PY'
+          import base64
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.parse
+          import urllib.request
+
+          sa_path = sys.argv[1]
+          with open(sa_path, 'r', encoding='utf-8') as f:
+              sa = json.load(f)
+
+          project_id = sa.get('project_id', '').strip()
+          client_email = sa.get('client_email', '').strip()
+          private_key = sa.get('private_key', '').strip()
+          if not project_id or not client_email or not private_key:
+              print('::warning::Firebase service account JSON missing required fields; skipping FCM push.')
+              sys.exit(0)
+
+          def b64url(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
+
+          now = int(time.time())
+          header = b64url(json.dumps({'alg': 'RS256', 'typ': 'JWT'}).encode('utf-8'))
+          claim = b64url(json.dumps({
+              'iss': client_email,
+              'scope': 'https://www.googleapis.com/auth/firebase.messaging',
+              'aud': 'https://oauth2.googleapis.com/token',
+              'iat': now,
+              'exp': now + 3600,
+          }).encode('utf-8'))
+          signing_input = f'{header}.{claim}'.encode('ascii')
+
+          with tempfile.NamedTemporaryFile('w', delete=False, encoding='utf-8') as kf:
+              kf.write(private_key)
+              key_file = kf.name
+          try:
+              sig = subprocess.check_output(
+                  ['openssl', 'dgst', '-sha256', '-sign', key_file],
+                  input=signing_input,
+              )
+          finally:
+              try:
+                  os.remove(key_file)
+              except OSError:
+                  pass
+
+          jwt_assertion = f'{header}.{claim}.{b64url(sig)}'
+          token_body = urllib.parse.urlencode({
+              'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+              'assertion': jwt_assertion,
+          }).encode('utf-8')
+          token_req = urllib.request.Request(
+              'https://oauth2.googleapis.com/token',
+              data=token_body,
+              headers={'Content-Type': 'application/x-www-form-urlencoded'},
+              method='POST',
+          )
+          with urllib.request.urlopen(token_req, timeout=20) as resp:
+              access_token = json.loads(resp.read().decode('utf-8')).get('access_token', '')
+          if not access_token:
+              print('::warning::Failed to obtain OAuth2 access token; skipping FCM push.')
+              sys.exit(0)
+
+          version = os.environ.get('RELEASE_VERSION', '').strip()
+          raw_notes = (os.environ.get('RELEASE_NOTES', '') or '').replace('[force]', '').strip()
+          body_text = raw_notes.splitlines()[0].strip() if raw_notes else f'Version {version} is ready to install.'
+          if len(body_text) > 180:
+              body_text = body_text[:177].rstrip() + '...'
+
+          fcm_payload = {
+              'message': {
+                  'topic': 'app_updates',
+                  'notification': {
+                      'title': f'CVR Portal v{version} available',
+                      'body': body_text,
+                  },
+                  'data': {
+                      'title': f'CVR Portal v{version} available',
+                      'body': body_text,
+                      'version': version,
+                      'releaseNotes': raw_notes[:500],
+                      'route': '/update',
+                  },
+                  'android': {
+                      'notification': {
+                          'channel_id': 'cvr_app_updates',
+                      },
+                  },
+              },
+          }
+          fcm_url = f'https://fcm.googleapis.com/v1/projects/{project_id}/messages:send'
+          fcm_req = urllib.request.Request(
+              fcm_url,
+              data=json.dumps(fcm_payload).encode('utf-8'),
+              headers={
+                  'Authorization': f'Bearer {access_token}',
+                  'Content-Type': 'application/json',
+              },
+              method='POST',
+          )
+          with urllib.request.urlopen(fcm_req, timeout=20) as fcm_resp:
+              print(f'FCM topic message sent (HTTP {fcm_resp.status}).')
+          PY
+
+      - name: Remove temporary secrets & Firebase files
         if: always()
         shell: bash
         run: |
           rm -f "${RUNNER_TEMP}/release.keystore"
+          rm -f "${RUNNER_TEMP}/firebase-sa.json"
+          rm -f "native/capacitor/android/app/google-services.json"
