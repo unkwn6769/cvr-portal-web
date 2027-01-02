@@ -29,6 +29,7 @@ export interface CvrNativeBridge {
   isBackgroundAlertsEnabled?: () => boolean;
   setBackgroundAlertsEnabled?: (enabled: boolean) => void;
   checkNotificationsNow?: () => void;
+  sendTestNotification?: () => boolean;
   consumePendingNotificationRoute?: () => string;
 }
 

@@ -96,6 +96,14 @@ export function NotificationsPage() {
     window.setTimeout(() => setCheckNotice(null), 4000);
   };
 
+  const handleSendTest = () => {
+    const ok = Boolean(window.CVRNative?.sendTestNotification?.());
+    setCheckNotice(
+      ok ? 'Test notification sent.' : 'Notifications are blocked in Android Settings.'
+    );
+    window.setTimeout(() => setCheckNotice(null), 4000);
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -146,6 +154,16 @@ export function NotificationsPage() {
               </button>
             ) : (
               <>
+                {typeof window.CVRNative?.sendTestNotification === 'function' && (
+                  <button
+                    type="button"
+                    onClick={handleSendTest}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#DCE8FA] bg-[#F5F8FD] dark:bg-slate-800 hover:bg-[#E8EEF9] dark:hover:bg-slate-700 text-[#05245F] dark:text-sky-300 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                  >
+                    <BellRing className="h-3.5 w-3.5" />
+                    Send Test
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCheckNow}

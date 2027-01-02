@@ -608,6 +608,7 @@ const patchedJava = `package ${packageName};
 
 import android.Manifest;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -636,6 +637,7 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -813,6 +815,43 @@ public class MainActivity extends BridgeActivity {
             WorkManager.getInstance(this).enqueue(req);
         } catch (Exception ignored) {
             // Non-fatal WorkManager guard
+        }
+    }
+
+    boolean sendTestNotificationCompat() {
+        BackgroundSyncWorker.ensureChannels(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            return false;
+        }
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.putExtra(BackgroundSyncWorker.EXTRA_TARGET_ROUTE, "/notifications");
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, 9991, intent, flags);
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(
+            this,
+            BackgroundSyncWorker.CHANNEL_PORTAL_NOTIFS
+        )
+            .setSmallIcon(getApplicationInfo().icon)
+            .setContentTitle("CVR Portal test alert")
+            .setContentText("Notifications are working on this device.")
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent);
+        try {
+            NotificationManagerCompat.from(this).notify(9991, builder.build());
+            return true;
+        } catch (SecurityException ignored) {
+            return false;
         }
     }
 
@@ -1417,6 +1456,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void checkNotificationsNow() {
             activity.checkNotificationsNowCompat();
+        }
+
+        @JavascriptInterface
+        public boolean sendTestNotification() {
+            return activity.sendTestNotificationCompat();
         }
 
         @JavascriptInterface
