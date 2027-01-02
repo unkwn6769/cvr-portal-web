@@ -37,6 +37,9 @@ jobs:
           if ! node -e "const p=require('./package.json'); if(!(p.dependencies?.['@capacitor/android']||p.devDependencies?.['@capacitor/android'])) process.exit(1)"; then
             npm install --no-audit --no-fund @capacitor/android@^7
           fi
+          if ! node -e "require.resolve('typescript')" 2>/dev/null; then
+            npm install -D --no-audit --no-fund typescript
+          fi
 
       - name: Ensure fallback webDir and add Android project
         run: |
