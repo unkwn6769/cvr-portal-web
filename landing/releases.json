@@ -1,5 +1,5 @@
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "published_at": "2027-01-02",
   "platforms": {
     "web": {
@@ -15,10 +15,10 @@
     "android": {
       "label": "Android",
       "subtitle": "Capacitor APK (Android 10+)",
-      "url": "https://github.com/unkwn6769/cvr-portal-web/releases/download/v1.0.4/cvr-portal-v1.0.4.apk",
-      "filename": "cvr-portal-v1.0.4.apk",
+      "url": "https://github.com/unkwn6769/cvr-portal-web/releases/download/v1.0.5/cvr-portal-v1.0.5.apk",
+      "filename": "cvr-portal-v1.0.5.apk",
       "sizeLabel": "3.6M",
-      "sha256": "c8aba386013f524a7c591f8b46c859b05521ea1bc69a40fc6ce1e9097cdcced6",
+      "sha256": "08b33b8edf38d8b300eae7e7f2b0408404b37bdcede833a5a505d45c77161168",
       "status": "ready",
       "forceUpdate": false,
       "releaseNotes": "Add WorkManager background notifications for updates and portal alerts"
