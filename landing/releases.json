@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "published_at": "2027-01-02",
   "platforms": {
     "web": {
@@ -15,11 +15,13 @@
     "android": {
       "label": "Android",
       "subtitle": "Capacitor APK (Android 10+)",
-      "url": "https://github.com/unkwn6769/cvr-portal-web/releases",
-      "filename": "cvr-portal-android.apk",
-      "sizeLabel": "Pending build",
-      "sha256": "",
-      "status": "upcoming"
+      "url": "https://github.com/unkwn6769/cvr-portal-web/releases/download/v1.0.1/cvr-portal-v1.0.1.apk",
+      "filename": "cvr-portal-v1.0.1.apk",
+      "sizeLabel": "3.3M",
+      "sha256": "b3dde4edd9870123660b93166f683a2707519df38ac1a24227e9e05393643973",
+      "status": "ready",
+      "forceUpdate": false,
+      "releaseNotes": "Drop removed Android SDK tools package from release workflow"
     },
     "ios": {
       "label": "iOS / iPadOS",
