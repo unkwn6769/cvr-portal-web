@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 /**
  * Idempotently applies CVR Portal Android customizations onto a freshly
@@ -27,7 +27,7 @@ mkdirSync(targetResDir, { recursive: true });
 cpSync(overridesResDir, targetResDir, { recursive: true, force: true });
 console.log('[overrides] Copied res/ assets into', targetResDir);
 
-// 2. Patch app/build.gradle (swiperefreshlayout, buildToolsVersion, optional version overrides, env-gated release signing)
+// 2. Patch app/build.gradle (swiperefreshlayout, work-runtime, buildToolsVersion, optional version overrides, env-gated release signing)
 const appGradlePath = join(targetAndroidDir, 'app/build.gradle');
 if (existsSync(appGradlePath)) {
   let gradle = readFileSync(appGradlePath, 'utf8');
@@ -35,6 +35,12 @@ if (existsSync(appGradlePath)) {
     gradle = gradle.replace(
       /dependencies\s*\{/,
       `dependencies {\n    implementation "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0"`
+    );
+  }
+  if (!gradle.includes('androidx.work:work-runtime')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    implementation "androidx.work:work-runtime:2.9.1"`
     );
   }
   if (!gradle.includes('buildToolsVersion')) {
@@ -111,7 +117,7 @@ if (existsSync(rootGradlePath)) {
   }
 }
 
-// 4. Patch AndroidManifest.xml (INTERNET, REQUEST_INSTALL_PACKAGES, disable Android 13+ predictive back exit, FileProvider)
+// 4. Patch AndroidManifest.xml (INTERNET, REQUEST_INSTALL_PACKAGES, POST_NOTIFICATIONS, disable Android 13+ predictive back exit, FileProvider)
 const manifestPath = join(targetAndroidDir, 'app/src/main/AndroidManifest.xml');
 if (existsSync(manifestPath)) {
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -125,6 +131,12 @@ if (existsSync(manifestPath)) {
     manifest = manifest.replace(
       '<application',
       '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application'
+    );
+  }
+  if (!manifest.includes('android.permission.POST_NOTIFICATIONS')) {
+    manifest = manifest.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n\n    <application'
     );
   }
   if (!manifest.includes('android:enableOnBackInvokedCallback=')) {
@@ -186,13 +198,420 @@ if (!mainActivityPath) {
 const originalJava = readFileSync(mainActivityPath, 'utf8');
 const pkgMatch = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(originalJava);
 const packageName = pkgMatch ? pkgMatch[1] : 'com.cvrportal.student';
+const javaPackageDir = dirname(mainActivityPath);
 
+// 5a. Write BackgroundSyncWorker.java idempotently
+const workerJava = `package ${packageName};
+
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.webkit.CookieManager;
+
+import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+import androidx.work.Worker;
+import androidx.work.WorkerParameters;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class BackgroundSyncWorker extends Worker {
+    public static final String PREFS_NAME = "cvr_bg_alerts";
+    public static final String KEY_ENABLED = "enabled";
+    public static final String KEY_LAST_NOTIFIED_VERSION = "last_notified_app_version";
+    public static final String KEY_NOTIF_SEEDED = "notifications_seeded";
+    public static final String KEY_SEEN_IDS = "seen_notification_ids";
+    public static final String CHANNEL_APP_UPDATES = "cvr_app_updates";
+    public static final String CHANNEL_PORTAL_NOTIFS = "cvr_portal_notifications";
+    public static final String EXTRA_TARGET_ROUTE = "cvr_target_route";
+    public static final String WORK_NAME_PERIODIC = "cvr_background_sync";
+
+    private static final String PORTAL_ORIGIN = "https://cvr-portal-m1jm.onrender.com";
+    private static final String VERSION_ENDPOINT = PORTAL_ORIGIN + "/api/app/version";
+    private static final String NOTIFICATIONS_ENDPOINT = PORTAL_ORIGIN + "/api/proxy/api/v1/notifications?limit=50&offset=0";
+    private static final int CONNECT_TIMEOUT_MS = 20000;
+    private static final int READ_TIMEOUT_MS = 75000;
+    private static final int MAX_SEEN_IDS = 100;
+    private static final int NOTIF_ID_APP_UPDATE = 41001;
+    private static final int NOTIF_ID_PORTAL = 41002;
+
+    public BackgroundSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) {
+        super(context, params);
+    }
+
+    public static void ensureChannels(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        NotificationChannel updatesChannel = new NotificationChannel(
+            CHANNEL_APP_UPDATES,
+            "App Updates",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        updatesChannel.setDescription("Notifications when a new CVR Portal app update is available.");
+        nm.createNotificationChannel(updatesChannel);
+
+        NotificationChannel portalChannel = new NotificationChannel(
+            CHANNEL_PORTAL_NOTIFS,
+            "Portal Notifications",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        portalChannel.setDescription("New alerts and notifications from CVR Portal.");
+        nm.createNotificationChannel(portalChannel);
+    }
+
+    public static boolean hasNotificationPermission(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        return NotificationManagerCompat.from(context).areNotificationsEnabled();
+    }
+
+    private static int[] parseSemver(String raw) {
+        int[] out = new int[]{0, 0, 0, 0};
+        if (raw == null) return out;
+        String cleaned = raw.trim();
+        if (cleaned.startsWith("v") || cleaned.startsWith("V")) {
+            cleaned = cleaned.substring(1);
+        }
+        int dash = cleaned.indexOf('-');
+        if (dash >= 0) cleaned = cleaned.substring(0, dash);
+        String[] parts = cleaned.split("\\\\.");
+        for (int i = 0; i < Math.min(parts.length, 4); i++) {
+            try {
+                int v = Integer.parseInt(parts[i].trim());
+                out[i] = Math.max(0, v);
+            } catch (NumberFormatException ignored) {
+                out[i] = 0;
+            }
+        }
+        return out;
+    }
+
+    private static int compareVersions(String a, String b) {
+        int[] pa = parseSemver(a);
+        int[] pb = parseSemver(b);
+        for (int i = 0; i < 4; i++) {
+            if (pa[i] != pb[i]) return pa[i] > pb[i] ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private String getInstalledVersionName(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (info != null && info.versionName != null && !info.versionName.isEmpty()) {
+                return info.versionName;
+            }
+        } catch (Exception ignored) {
+            // Fall back to default
+        }
+        return "1.0.0";
+    }
+
+    private static class HttpResponse {
+        final int code;
+        final String body;
+        HttpResponse(int code, String body) {
+            this.code = code;
+            this.body = body;
+        }
+    }
+
+    private HttpResponse httpGet(String urlStr, String cookieHeader) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "CVR-Portal-Android");
+            if (cookieHeader != null && !cookieHeader.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookieHeader);
+            }
+            conn.connect();
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : null;
+            if (stream == null) {
+                return new HttpResponse(code, "");
+            }
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                char[] buf = new char[4096];
+                int n;
+                while ((n = reader.read(buf)) != -1) {
+                    sb.append(buf, 0, n);
+                    if (sb.length() > 512 * 1024) break;
+                }
+            }
+            return new HttpResponse(code, sb.toString());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void postLocalNotification(
+        Context context,
+        String channelId,
+        int notificationId,
+        String title,
+        String body,
+        String targetRoute
+    ) {
+        if (!hasNotificationPermission(context)) return;
+        ensureChannels(context);
+
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.putExtra(EXTRA_TARGET_ROUTE, targetRoute);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(context, notificationId, intent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(context.getApplicationInfo().icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent);
+
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+        } catch (SecurityException ignored) {
+            // Permission may have been revoked between check and notify
+        }
+    }
+
+    private List<String> loadSeenIds(SharedPreferences prefs) {
+        List<String> list = new ArrayList<>();
+        String raw = prefs.getString(KEY_SEEN_IDS, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String id = arr.optString(i, "").trim();
+                if (!id.isEmpty()) list.add(id);
+            }
+        } catch (Exception ignored) {
+            // Reset if corrupt
+        }
+        return list;
+    }
+
+    private void saveSeenIds(SharedPreferences prefs, List<String> ids) {
+        int start = Math.max(0, ids.size() - MAX_SEEN_IDS);
+        JSONArray arr = new JSONArray();
+        for (int i = start; i < ids.size(); i++) {
+            arr.put(ids.get(i));
+        }
+        prefs.edit().putString(KEY_SEEN_IDS, arr.toString()).apply();
+    }
+
+    private boolean checkAppUpdate(Context context, SharedPreferences prefs) throws IOException {
+        HttpResponse res = httpGet(VERSION_ENDPOINT, null);
+        if (res.code >= 500) return true;
+        if (res.code != 200 || res.body.isEmpty()) return false;
+
+        try {
+            JSONObject obj = new JSONObject(res.body);
+            String latest = obj.optString("latestVersion", "").trim();
+            String notes = obj.optString("releaseNotes", "").trim();
+            if (latest.isEmpty()) return false;
+
+            String installed = getInstalledVersionName(context);
+            String lastNotified = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
+            if (compareVersions(latest, installed) > 0 && !latest.equals(lastNotified)) {
+                String body = notes.isEmpty()
+                    ? "Version " + latest + " is ready to install."
+                    : "Version " + latest + ": " + notes;
+                postLocalNotification(
+                    context,
+                    CHANNEL_APP_UPDATES,
+                    NOTIF_ID_APP_UPDATE,
+                    "CVR Portal update available",
+                    body,
+                    "/update"
+                );
+                prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, latest).apply();
+            }
+        } catch (Exception ignored) {
+            // Ignore malformed JSON
+        }
+        return false;
+    }
+
+    private boolean checkPortalNotifications(Context context, SharedPreferences prefs) throws IOException {
+        String cookies = CookieManager.getInstance().getCookie(PORTAL_ORIGIN);
+        if (cookies == null || cookies.trim().isEmpty() || !cookies.contains("cvr_session=")) {
+            return false;
+        }
+
+        HttpResponse res = httpGet(NOTIFICATIONS_ENDPOINT, cookies);
+        if (res.code == 401 || res.code == 403) return false;
+        if (res.code >= 500) return true;
+        if (res.code != 200 || res.body.isEmpty()) return false;
+
+        JSONArray items = null;
+        try {
+            String trimmed = res.body.trim();
+            if (trimmed.startsWith("[")) {
+                items = new JSONArray(trimmed);
+            } else if (trimmed.startsWith("{")) {
+                JSONObject obj = new JSONObject(trimmed);
+                if (obj.has("notifications") && obj.optJSONArray("notifications") != null) {
+                    items = obj.optJSONArray("notifications");
+                } else if (obj.has("data") && obj.optJSONArray("data") != null) {
+                    items = obj.optJSONArray("data");
+                } else if (obj.has("items") && obj.optJSONArray("items") != null) {
+                    items = obj.optJSONArray("items");
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+
+        if (items == null) return false;
+
+        boolean seeded = prefs.getBoolean(KEY_NOTIF_SEEDED, false);
+        List<String> seenList = loadSeenIds(prefs);
+        Set<String> seenSet = new HashSet<>(seenList);
+
+        if (!seeded) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "").trim();
+                if (!id.isEmpty() && seenSet.add(id)) {
+                    seenList.add(id);
+                }
+            }
+            saveSeenIds(prefs, seenList);
+            prefs.edit().putBoolean(KEY_NOTIF_SEEDED, true).apply();
+            return false;
+        }
+
+        List<JSONObject> newUnread = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("id", "").trim();
+            if (id.isEmpty() || seenSet.contains(id)) continue;
+            seenSet.add(id);
+            seenList.add(id);
+            boolean read = item.optBoolean("read", false);
+            if (!read) {
+                newUnread.add(item);
+            }
+        }
+
+        saveSeenIds(prefs, seenList);
+
+        if (newUnread.size() == 1) {
+            JSONObject item = newUnread.get(0);
+            String title = item.optString("title", "").trim();
+            if (title.isEmpty()) title = "Portal Alert";
+            String body = item.optString("message", "").trim();
+            if (body.isEmpty()) body = item.optString("body", "").trim();
+            if (body.isEmpty()) body = "Open CVR Portal to view this notification.";
+            postLocalNotification(
+                context,
+                CHANNEL_PORTAL_NOTIFS,
+                NOTIF_ID_PORTAL,
+                title,
+                body,
+                "/notifications"
+            );
+        } else if (newUnread.size() > 1) {
+            postLocalNotification(
+                context,
+                CHANNEL_PORTAL_NOTIFS,
+                NOTIF_ID_PORTAL,
+                "CVR Portal",
+                newUnread.size() + " new portal notifications",
+                "/notifications"
+            );
+        }
+        return false;
+    }
+
+    @NonNull
+    @Override
+    public Result doWork() {
+        Context context = getApplicationContext();
+        ensureChannels(context);
+
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean(KEY_ENABLED, true);
+        if (!enabled || !hasNotificationPermission(context)) {
+            return Result.success();
+        }
+
+        boolean shouldRetry = false;
+        try {
+            if (checkAppUpdate(context, prefs)) {
+                shouldRetry = true;
+            }
+        } catch (IOException ignored) {
+            shouldRetry = true;
+        }
+
+        try {
+            if (checkPortalNotifications(context, prefs)) {
+                shouldRetry = true;
+            }
+        } catch (IOException ignored) {
+            shouldRetry = true;
+        }
+
+        return shouldRetry ? Result.retry() : Result.success();
+    }
+}
+`;
+const workerPath = join(javaPackageDir, 'BackgroundSyncWorker.java');
+writeFileSync(workerPath, workerJava, 'utf8');
+console.log('[overrides] Wrote', workerPath);
+
+// 5b. Patch MainActivity.java idempotently
 const patchedJava = `package ${packageName};
 
+import android.Manifest;
 import android.app.DownloadManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -215,6 +634,10 @@ import android.webkit.WebView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -222,6 +645,12 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -235,6 +664,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends BridgeActivity {
@@ -244,9 +674,11 @@ public class MainActivity extends BridgeActivity {
     private static final int MAX_REDIRECT_HOPS = 5;
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 60000;
+    private static final int REQ_POST_NOTIFICATIONS = 9021;
 
     private SwipeRefreshLayout swipeRefreshLayout;
     private volatile boolean refreshBlocked = false;
+    private volatile String pendingNotificationRoute = "";
     private final AtomicBoolean updateDownloading = new AtomicBoolean(false);
     private final AtomicBoolean updateCancelRequested = new AtomicBoolean(false);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -284,6 +716,167 @@ public class MainActivity extends BridgeActivity {
             // Fall back to default version string
         }
         return "1.0.0";
+    }
+
+    private SharedPreferences getBgPrefs() {
+        return getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    String getNotificationPermissionStatusCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            boolean granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED
+                && NotificationManagerCompat.from(this).areNotificationsEnabled();
+            return granted ? "granted" : "denied";
+        }
+        return NotificationManagerCompat.from(this).areNotificationsEnabled() ? "granted" : "denied";
+    }
+
+    void openAppNotificationSettingsCompat() {
+        mainHandler.post(() -> {
+            try {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {
+                Toast.makeText(this, "Unable to open notification settings.", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    void requestNotificationPermissionCompat() {
+        mainHandler.post(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    REQ_POST_NOTIFICATIONS
+                );
+            } else {
+                openAppNotificationSettingsCompat();
+            }
+        });
+    }
+
+    boolean isBackgroundAlertsEnabledCompat() {
+        return getBgPrefs().getBoolean(BackgroundSyncWorker.KEY_ENABLED, true);
+    }
+
+    void scheduleOrCancelBackgroundSync() {
+        try {
+            WorkManager wm = WorkManager.getInstance(this);
+            boolean enabled = isBackgroundAlertsEnabledCompat();
+            if (enabled && BackgroundSyncWorker.hasNotificationPermission(this)) {
+                Constraints constraints = new Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build();
+                PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
+                    BackgroundSyncWorker.class,
+                    30,
+                    TimeUnit.MINUTES
+                )
+                    .setConstraints(constraints)
+                    .build();
+                wm.enqueueUniquePeriodicWork(
+                    BackgroundSyncWorker.WORK_NAME_PERIODIC,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    request
+                );
+            } else {
+                wm.cancelUniqueWork(BackgroundSyncWorker.WORK_NAME_PERIODIC);
+            }
+        } catch (Exception ignored) {
+            // Non-fatal WorkManager guard
+        }
+    }
+
+    void setBackgroundAlertsEnabledCompat(boolean enabled) {
+        getBgPrefs().edit().putBoolean(BackgroundSyncWorker.KEY_ENABLED, enabled).apply();
+        scheduleOrCancelBackgroundSync();
+    }
+
+    void checkNotificationsNowCompat() {
+        try {
+            Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
+            OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(BackgroundSyncWorker.class)
+                .setConstraints(constraints)
+                .build();
+            WorkManager.getInstance(this).enqueue(req);
+        } catch (Exception ignored) {
+            // Non-fatal WorkManager guard
+        }
+    }
+
+    private void emitJsonEvent(String eventName, JSONObject detail) {
+        mainHandler.post(() -> {
+            WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null) return;
+            try {
+                String script = "window.dispatchEvent(new CustomEvent('" + eventName + "',{detail:" + detail.toString() + "}))";
+                wv.evaluateJavascript(script, null);
+            } catch (Exception ignored) {
+                // Ignore WebView errors
+            }
+        });
+    }
+
+    private void captureNotificationRoute(Intent intent) {
+        if (intent == null) return;
+        String raw = intent.getStringExtra(BackgroundSyncWorker.EXTRA_TARGET_ROUTE);
+        if (raw == null) return;
+        String route = raw.trim();
+        if (!"/update".equals(route) && !"/notifications".equals(route)) return;
+        pendingNotificationRoute = route;
+        try {
+            JSONObject detail = new JSONObject();
+            detail.put("path", route);
+            emitJsonEvent("cvr-navigate", detail);
+        } catch (Exception ignored) {
+            // Pending route remains available for consumePendingNotificationRoute()
+        }
+    }
+
+    String consumePendingNotificationRouteCompat() {
+        String r = pendingNotificationRoute;
+        pendingNotificationRoute = "";
+        return r == null ? "" : r;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureNotificationRoute(intent);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                scheduleOrCancelBackgroundSync();
+                if (!getBgPrefs().getBoolean(BackgroundSyncWorker.KEY_NOTIF_SEEDED, false)) {
+                    checkNotificationsNowCompat();
+                }
+            }
+            try {
+                JSONObject detail = new JSONObject();
+                detail.put("granted", granted);
+                emitJsonEvent("cvr-notification-permission", detail);
+            } catch (Exception ignored) {
+                // Ignore
+            }
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -358,22 +951,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     void emitUpdateState(String state, int progress, long downloadedBytes, long totalBytes, String message) {
-        mainHandler.post(() -> {
-            WebView wv = getBridge() != null ? getBridge().getWebView() : null;
-            if (wv == null) return;
-            try {
-                JSONObject detail = new JSONObject();
-                detail.put("state", state);
-                detail.put("progress", progress);
-                detail.put("downloadedBytes", downloadedBytes);
-                detail.put("totalBytes", totalBytes);
-                detail.put("message", message == null ? "" : message);
-                String script = "window.dispatchEvent(new CustomEvent('cvr-update-state',{detail:" + detail.toString() + "}))";
-                wv.evaluateJavascript(script, null);
-            } catch (Exception ignored) {
-                // Ignore JSON/WebView errors
-            }
-        });
+        try {
+            JSONObject detail = new JSONObject();
+            detail.put("state", state);
+            detail.put("progress", progress);
+            detail.put("downloadedBytes", downloadedBytes);
+            detail.put("totalBytes", totalBytes);
+            detail.put("message", message == null ? "" : message);
+            emitJsonEvent("cvr-update-state", detail);
+        } catch (Exception ignored) {
+            // Ignore JSON errors
+        }
     }
 
     private boolean isAllowedUpdateUrl(String rawUrl) {
@@ -600,6 +1188,9 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         cleanupStaleCachedUpdate();
+        BackgroundSyncWorker.ensureChannels(this);
+        captureNotificationRoute(getIntent());
+        scheduleOrCancelBackgroundSync();
 
         // Edge-to-edge safe areas with light status/nav bars on #FFFFFF background
         Window window = getWindow();
@@ -796,6 +1387,41 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void downloadAndInstallUpdate(String rawUrl) {
             activity.downloadAndInstallUpdateInternal(rawUrl);
+        }
+
+        @JavascriptInterface
+        public String getNotificationPermissionStatus() {
+            return activity.getNotificationPermissionStatusCompat();
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            activity.requestNotificationPermissionCompat();
+        }
+
+        @JavascriptInterface
+        public void openAppNotificationSettings() {
+            activity.openAppNotificationSettingsCompat();
+        }
+
+        @JavascriptInterface
+        public boolean isBackgroundAlertsEnabled() {
+            return activity.isBackgroundAlertsEnabledCompat();
+        }
+
+        @JavascriptInterface
+        public void setBackgroundAlertsEnabled(boolean enabled) {
+            activity.setBackgroundAlertsEnabledCompat(enabled);
+        }
+
+        @JavascriptInterface
+        public void checkNotificationsNow() {
+            activity.checkNotificationsNowCompat();
+        }
+
+        @JavascriptInterface
+        public String consumePendingNotificationRoute() {
+            return activity.consumePendingNotificationRouteCompat();
         }
 
         @JavascriptInterface

@@ -23,6 +23,13 @@ export interface CvrNativeBridge {
   cancelUpdateDownload?: () => void;
   installCachedUpdate?: () => void;
   downloadAndInstallUpdate?: (url: string) => void;
+  getNotificationPermissionStatus?: () => 'granted' | 'denied' | 'unsupported';
+  requestNotificationPermission?: () => void;
+  openAppNotificationSettings?: () => void;
+  isBackgroundAlertsEnabled?: () => boolean;
+  setBackgroundAlertsEnabled?: (enabled: boolean) => void;
+  checkNotificationsNow?: () => void;
+  consumePendingNotificationRoute?: () => string;
 }
 
 declare global {

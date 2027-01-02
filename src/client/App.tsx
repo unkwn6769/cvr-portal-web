@@ -137,6 +137,41 @@ function AppRoutes() {
     }
   }, [shouldGate, location.pathname, navigate]);
 
+  // Handle deep-link navigation from Android local notification taps (allowlisted routes only)
+  useEffect(() => {
+    const allowedRoutes = new Set(['/update', '/notifications']);
+    const applyRoute = (raw: string | null | undefined) => {
+      const path = typeof raw === 'string' ? raw.trim() : '';
+      if (allowedRoutes.has(path) && location.pathname !== path) {
+        navigate(path, { replace: false });
+      }
+    };
+
+    const consumePending = () => {
+      const pending = window.CVRNative?.consumePendingNotificationRoute?.();
+      if (pending) applyRoute(pending);
+    };
+
+    consumePending();
+
+    const onNavigateEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string }>).detail;
+      applyRoute(detail?.path);
+    };
+    const onVisibilityForRoute = () => {
+      if (document.visibilityState === 'visible') {
+        consumePending();
+      }
+    };
+
+    window.addEventListener('cvr-navigate', onNavigateEvent);
+    document.addEventListener('visibilitychange', onVisibilityForRoute);
+    return () => {
+      window.removeEventListener('cvr-navigate', onNavigateEvent);
+      document.removeEventListener('visibilitychange', onVisibilityForRoute);
+    };
+  }, [location.pathname, navigate]);
+
   const handleDismissOptional = useCallback(() => {
     if (updateInfo) {
       setDismissedVersion(updateInfo.latestVersion);
