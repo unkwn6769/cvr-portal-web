@@ -16,6 +16,8 @@ export interface CvrNativeBridge {
   saveAndOpenPdf: (base64Data: string, filename: string, openViewer: boolean) => void;
   setRefreshBlocked?: (blocked: boolean) => void;
   onRefreshComplete?: () => void;
+  getAppVersion?: () => string;
+  openExternalUrl?: (url: string) => void;
 }
 
 declare global {

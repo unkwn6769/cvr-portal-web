@@ -132,6 +132,46 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
   // Healthcheck
   app.get('/healthz', (c) => c.json({ ok: true }));
 
+  // Public app version check (env overrides with landing/releases.json fallback; zero PII)
+  app.get('/api/app/version', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    let latestVersion = process.env.APP_LATEST_VERSION?.trim() || '';
+    let downloadUrl = process.env.APP_DOWNLOAD_URL?.trim() || '';
+    let releaseNotes = process.env.APP_RELEASE_NOTES?.trim() || '';
+    const forceUpdate = /^(1|true|yes)$/i.test(process.env.APP_FORCE_UPDATE?.trim() || '');
+
+    if (!latestVersion || !downloadUrl) {
+      const releasesPath = resolve(LANDING_ROOT, 'releases.json');
+      if (existsSync(releasesPath)) {
+        try {
+          const parsed = JSON.parse(await readFile(releasesPath, 'utf8')) as {
+            version?: string;
+            notes?: string;
+            platforms?: { android?: { url?: string } };
+          };
+          if (!latestVersion && typeof parsed.version === 'string' && parsed.version.trim()) {
+            latestVersion = parsed.version.trim();
+          }
+          if (!downloadUrl && typeof parsed.platforms?.android?.url === 'string' && parsed.platforms.android.url.trim()) {
+            downloadUrl = parsed.platforms.android.url.trim();
+          }
+          if (!releaseNotes && typeof parsed.notes === 'string') {
+            releaseNotes = parsed.notes.trim();
+          }
+        } catch {
+          // Ignore malformed releases.json and fall back to defaults
+        }
+      }
+    }
+
+    return c.json({
+      latestVersion: latestVersion || '1.0.0',
+      forceUpdate,
+      downloadUrl: downloadUrl || 'https://github.com/unkwn6769/cvr-portal-web/releases',
+      releaseNotes,
+    });
+  });
+
   // ---- Auth Routes ----
   app.get('/api/auth/otp/channels', async (c) => {
     c.header('Cache-Control', 'no-store');

@@ -1,13 +1,28 @@
-import { useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ApiClientError } from './lib/api';
-import { resetScrollToTop } from './lib/touchGuard';
+import {
+  fetchLatestAppVersion,
+  getCurrentAppVersion,
+  isUpdateAvailable,
+  type AppVersionInfo,
+} from './lib/appUpdate';
+import { scheduleScrollResetToTop } from './lib/touchGuard';
 import { LoginPage } from './pages/LoginPage';
+import { UpdatePage } from './pages/UpdatePage';
 import { OverviewPage } from './pages/OverviewPage';
 import { AttendancePage } from './pages/AttendancePage';
 import { SimulatorPage } from './pages/SimulatorPage';
@@ -34,6 +49,8 @@ import { HostelPage } from './pages/HostelPage';
 import { IdCardPage } from './pages/IdCardPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { SettingsPage } from './pages/SettingsPage';
+
+const UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -64,12 +81,113 @@ const queryClient = new QueryClient({
 
 function ScrollToTop() {
   const { pathname } = useLocation();
+  const navigationType = useNavigationType();
   useEffect(() => {
-    resetScrollToTop();
-    const raf = window.requestAnimationFrame(() => resetScrollToTop());
-    return () => window.cancelAnimationFrame(raf);
-  }, [pathname]);
+    const postPaintMs = navigationType === 'POP' || pathname === '/' ? 150 : undefined;
+    return scheduleScrollResetToTop(postPaintMs);
+  }, [pathname, navigationType]);
   return null;
+}
+
+function AppRoutes() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [updateInfo, setUpdateInfo] = useState<AppVersionInfo | null>(null);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+
+  const checkForUpdates = useCallback(async () => {
+    const info = await fetchLatestAppVersion();
+    if (!info) return;
+    setUpdateInfo(info);
+  }, []);
+
+  // Check immediately on launch, on visibilitychange (resume), and every 10 minutes in foreground
+  useEffect(() => {
+    void checkForUpdates();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkForUpdates();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkForUpdates();
+      }
+    }, UPDATE_CHECK_INTERVAL_MS);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [checkForUpdates]);
+
+  const currentVersion = getCurrentAppVersion();
+  const hasUpdate = updateInfo ? isUpdateAvailable(currentVersion, updateInfo.latestVersion) : false;
+  const shouldGate =
+    hasUpdate &&
+    updateInfo !== null &&
+    (updateInfo.forceUpdate || dismissedVersion !== updateInfo.latestVersion);
+
+  useEffect(() => {
+    if (shouldGate && location.pathname !== '/update') {
+      navigate('/update', { replace: true });
+    }
+  }, [shouldGate, location.pathname, navigate]);
+
+  const handleDismissOptional = useCallback(() => {
+    if (updateInfo) {
+      setDismissedVersion(updateInfo.latestVersion);
+    }
+  }, [updateInfo]);
+
+  return (
+    <ErrorBoundary>
+      <Routes>
+        <Route
+          path="/update"
+          element={
+            <UpdatePage
+              updateInfo={updateInfo}
+              onUpdateInfo={setUpdateInfo}
+              onDismissOptional={handleDismissOptional}
+            />
+          }
+        />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
+        <Route path="/attendance" element={<ProtectedRoute><AttendancePage /></ProtectedRoute>} />
+        <Route path="/simulator" element={<ProtectedRoute><SimulatorPage /></ProtectedRoute>} />
+        <Route path="/results" element={<ProtectedRoute><ResultsPage /></ProtectedRoute>} />
+        <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
+        <Route path="/assignments" element={<ProtectedRoute><AssignmentsPage /></ProtectedRoute>} />
+        <Route path="/library" element={<ProtectedRoute><LibraryPage /></ProtectedRoute>} />
+        <Route path="/exams" element={<ProtectedRoute><ExamsPage /></ProtectedRoute>} />
+        <Route path="/hall-tickets" element={<ProtectedRoute><HallTicketsPage /></ProtectedRoute>} />
+        <Route path="/timetable" element={<ProtectedRoute><TimetablePage /></ProtectedRoute>} />
+        <Route path="/resources" element={<ProtectedRoute><ResourcesPage /></ProtectedRoute>} />
+        <Route path="/events" element={<ProtectedRoute><EventsPage /></ProtectedRoute>} />
+        <Route path="/circulars" element={<ProtectedRoute><CircularsPage /></ProtectedRoute>} />
+        <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
+        <Route path="/fees" element={<ProtectedRoute><FeesPage /></ProtectedRoute>} />
+        <Route path="/certificates" element={<ProtectedRoute><CertificatesPage /></ProtectedRoute>} />
+        <Route path="/forms" element={<ProtectedRoute><FormsPage /></ProtectedRoute>} />
+        <Route path="/services" element={<Navigate to="/fees" replace />} />
+        <Route path="/mentor" element={<ProtectedRoute><MentorPage /></ProtectedRoute>} />
+        <Route path="/leave" element={<ProtectedRoute><LeavePage /></ProtectedRoute>} />
+        <Route path="/late-entries" element={<ProtectedRoute><LateEntriesPage /></ProtectedRoute>} />
+        <Route path="/remedial" element={<ProtectedRoute><RemedialPage /></ProtectedRoute>} />
+        <Route path="/grievances" element={<ProtectedRoute><GrievancesPage /></ProtectedRoute>} />
+        <Route path="/hostel" element={<ProtectedRoute><HostelPage /></ProtectedRoute>} />
+        <Route path="/id-card" element={<ProtectedRoute><IdCardPage /></ProtectedRoute>} />
+        <Route path="/calendar" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </ErrorBoundary>
+  );
 }
 
 export function App() {
@@ -79,39 +197,7 @@ export function App() {
         <AuthProvider>
           <BrowserRouter>
             <ScrollToTop />
-            <ErrorBoundary>
-              <Routes>
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
-                <Route path="/attendance" element={<ProtectedRoute><AttendancePage /></ProtectedRoute>} />
-                <Route path="/simulator" element={<ProtectedRoute><SimulatorPage /></ProtectedRoute>} />
-                <Route path="/results" element={<ProtectedRoute><ResultsPage /></ProtectedRoute>} />
-                <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
-                <Route path="/assignments" element={<ProtectedRoute><AssignmentsPage /></ProtectedRoute>} />
-                <Route path="/library" element={<ProtectedRoute><LibraryPage /></ProtectedRoute>} />
-                <Route path="/exams" element={<ProtectedRoute><ExamsPage /></ProtectedRoute>} />
-                <Route path="/hall-tickets" element={<ProtectedRoute><HallTicketsPage /></ProtectedRoute>} />
-                <Route path="/timetable" element={<ProtectedRoute><TimetablePage /></ProtectedRoute>} />
-                <Route path="/resources" element={<ProtectedRoute><ResourcesPage /></ProtectedRoute>} />
-                <Route path="/events" element={<ProtectedRoute><EventsPage /></ProtectedRoute>} />
-                <Route path="/circulars" element={<ProtectedRoute><CircularsPage /></ProtectedRoute>} />
-                <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
-                <Route path="/fees" element={<ProtectedRoute><FeesPage /></ProtectedRoute>} />
-                <Route path="/certificates" element={<ProtectedRoute><CertificatesPage /></ProtectedRoute>} />
-                <Route path="/forms" element={<ProtectedRoute><FormsPage /></ProtectedRoute>} />
-                <Route path="/services" element={<Navigate to="/fees" replace />} />
-                <Route path="/mentor" element={<ProtectedRoute><MentorPage /></ProtectedRoute>} />
-                <Route path="/leave" element={<ProtectedRoute><LeavePage /></ProtectedRoute>} />
-                <Route path="/late-entries" element={<ProtectedRoute><LateEntriesPage /></ProtectedRoute>} />
-                <Route path="/remedial" element={<ProtectedRoute><RemedialPage /></ProtectedRoute>} />
-                <Route path="/grievances" element={<ProtectedRoute><GrievancesPage /></ProtectedRoute>} />
-                <Route path="/hostel" element={<ProtectedRoute><HostelPage /></ProtectedRoute>} />
-                <Route path="/id-card" element={<ProtectedRoute><IdCardPage /></ProtectedRoute>} />
-                <Route path="/calendar" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
-                <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </ErrorBoundary>
+            <AppRoutes />
           </BrowserRouter>
         </AuthProvider>
       </QueryClientProvider>

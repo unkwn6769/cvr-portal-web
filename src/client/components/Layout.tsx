@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { setManualRefreshActive } from '../lib/api/live';
-import { resetScrollToTop } from '../lib/touchGuard';
+import { scheduleScrollResetToTop } from '../lib/touchGuard';
 import { classNames } from '../lib/utils';
 
 const DESKTOP_NAV = [
@@ -233,9 +233,9 @@ export function Layout({ children }: { children: ReactNode }) {
     toastTimerRef.current = window.setTimeout(() => setRefreshToast(null), 4000);
   }, []);
 
-  // Reset scroll to top on route change so pages never inherit stale scroll offsets
+  // Reset scroll to top on route change so <main data-scroll-container> never retains prior scrollTop
   useEffect(() => {
-    resetScrollToTop();
+    return scheduleScrollResetToTop(150);
   }, [location.pathname]);
 
   // Automatically hide floating quick-action button & block native SwipeRefreshLayout when any dialog is open
@@ -700,7 +700,11 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main data-scroll-container className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-24">
+        <main
+          data-scroll-container
+          style={{ overflowAnchor: 'none' }}
+          className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-24"
+        >
           {children}
         </main>
 

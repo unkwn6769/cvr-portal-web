@@ -1,5 +1,6 @@
 const TOUCH_SLOP_PX = 10;
 const SCROLL_COOLDOWN_MS = 120;
+const BACK_NAV_POST_PAINT_MS = 150;
 
 let guardInstalled = false;
 let touchStartX = 0;
@@ -7,9 +8,27 @@ let touchStartY = 0;
 let touchMoved = false;
 let lastDragOrScrollAt = 0;
 let suppressScrollUntil = 0;
+let pendingResetRaf: number | null = null;
+let pendingResetTimer: number | null = null;
 
 function markProgrammaticScroll(): void {
   suppressScrollUntil = Date.now() + 120;
+}
+
+/**
+ * Cancels any queued rAF or post-paint scroll reset so manual user scrolling
+ * is never overridden.
+ */
+export function cancelScheduledScrollReset(): void {
+  if (typeof window === 'undefined') return;
+  if (pendingResetRaf !== null) {
+    window.cancelAnimationFrame(pendingResetRaf);
+    pendingResetRaf = null;
+  }
+  if (pendingResetTimer !== null) {
+    window.clearTimeout(pendingResetTimer);
+    pendingResetTimer = null;
+  }
 }
 
 /**
@@ -43,9 +62,37 @@ export function resetScrollToTop(): void {
 }
 
 /**
- * Global capture-phase touch-slop guard so vertical or horizontal touch drags
- * (>10px movement or within ~120ms of scrolling) never accidentally fire clicks
- * or route navigations on cards, rows, or links.
+ * Runs resetScrollToTop() immediately, on the next animation frame, and
+ * optionally once after a short post-paint tick (e.g. 150ms on back navigation)
+ * so Android WebView / bfcache cannot restore a stale scroll offset.
+ * Returns a cleanup function that cancels any pending resets.
+ */
+export function scheduleScrollResetToTop(postPaintMs?: number): () => void {
+  if (typeof window === 'undefined') return () => {};
+  cancelScheduledScrollReset();
+  resetScrollToTop();
+
+  pendingResetRaf = window.requestAnimationFrame(() => {
+    pendingResetRaf = null;
+    resetScrollToTop();
+  });
+
+  if (typeof postPaintMs === 'number' && postPaintMs > 0) {
+    pendingResetTimer = window.setTimeout(() => {
+      pendingResetTimer = null;
+      resetScrollToTop();
+    }, postPaintMs);
+  }
+
+  return cancelScheduledScrollReset;
+}
+
+/**
+ * Global capture-phase touch-slop guard and back-navigation scroll reset hooks:
+ * - Blocks accidental clicks/navigations after >10px drags or within ~120ms of scrolling.
+ * - Handles popstate & pageshow (including event.persisted bfcache restores)
+ *   so Android WebView back navigation always resets scroll to (0, 0).
+ * - Cancels queued scroll resets immediately if the user manually touches/scrolls.
  */
 export function installTouchClickGuard(): void {
   if (guardInstalled || typeof window === 'undefined' || typeof document === 'undefined') {
@@ -54,8 +101,33 @@ export function installTouchClickGuard(): void {
   guardInstalled = true;
 
   window.addEventListener(
+    'popstate',
+    () => {
+      scheduleScrollResetToTop(BACK_NAV_POST_PAINT_MS);
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'pageshow',
+    () => {
+      scheduleScrollResetToTop(BACK_NAV_POST_PAINT_MS);
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'wheel',
+    () => {
+      cancelScheduledScrollReset();
+    },
+    { capture: true, passive: true }
+  );
+
+  window.addEventListener(
     'touchstart',
     (e: TouchEvent) => {
+      cancelScheduledScrollReset();
       const t = e.touches[0];
       if (!t) return;
       touchStartX = t.clientX;
@@ -75,6 +147,7 @@ export function installTouchClickGuard(): void {
       if (dx > TOUCH_SLOP_PX || dy > TOUCH_SLOP_PX) {
         touchMoved = true;
         lastDragOrScrollAt = Date.now();
+        cancelScheduledScrollReset();
       }
     },
     { capture: true, passive: true }
@@ -96,6 +169,7 @@ export function installTouchClickGuard(): void {
     () => {
       if (Date.now() > suppressScrollUntil) {
         lastDragOrScrollAt = Date.now();
+        cancelScheduledScrollReset();
       }
     },
     { capture: true, passive: true }

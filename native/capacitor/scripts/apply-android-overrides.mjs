@@ -27,7 +27,7 @@ mkdirSync(targetResDir, { recursive: true });
 cpSync(overridesResDir, targetResDir, { recursive: true, force: true });
 console.log('[overrides] Copied res/ assets into', targetResDir);
 
-// 2. Ensure androidx.swiperefreshlayout dependency in android/app/build.gradle
+// 2. Ensure androidx.swiperefreshlayout dependency and buildToolsVersion in android/app/build.gradle
 const appGradlePath = join(targetAndroidDir, 'app/build.gradle');
 if (existsSync(appGradlePath)) {
   let gradle = readFileSync(appGradlePath, 'utf8');
@@ -59,7 +59,7 @@ if (existsSync(rootGradlePath)) {
   }
 }
 
-// 4. Patch AndroidManifest.xml to ensure FileProvider for content:// PDF viewer intents
+// 4. Patch AndroidManifest.xml (INTERNET permission, disable Android 13+ predictive back exit, FileProvider)
 const manifestPath = join(targetAndroidDir, 'app/src/main/AndroidManifest.xml');
 if (existsSync(manifestPath)) {
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -67,6 +67,17 @@ if (existsSync(manifestPath)) {
     manifest = manifest.replace(
       '<application',
       '    <uses-permission android:name="android.permission.INTERNET" />\n\n    <application'
+    );
+  }
+  if (!manifest.includes('android:enableOnBackInvokedCallback=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:enableOnBackInvokedCallback="false"'
+    );
+  } else {
+    manifest = manifest.replace(
+      /android:enableOnBackInvokedCallback="[^"]*"/,
+      'android:enableOnBackInvokedCallback="false"'
     );
   }
   if (!manifest.includes('androidx.core.content.FileProvider')) {
@@ -124,6 +135,7 @@ import android.app.DownloadManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -183,6 +195,18 @@ public class MainActivity extends BridgeActivity {
                 swipeRefreshLayout.setRefreshing(false);
             }
         });
+    }
+
+    String resolveAppVersion() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info != null && info.versionName != null && !info.versionName.isEmpty()) {
+                return info.versionName;
+            }
+        } catch (Exception ignored) {
+            // Fall back to default version string
+        }
+        return "1.0.0";
     }
 
     @Override
@@ -287,30 +311,48 @@ public class MainActivity extends BridgeActivity {
             });
         }
 
-        // Hardware/gesture Back button: close open modals first via JS event, else navigate WebView back
+        // Hardware/gesture Back button:
+        // 1. Dispatch cvr-android-back and cvr-back-press to the web layer (modals, force-update lock, SPA nav)
+        // 2. If not consumed, check SPA route / WebView history before minimizing app on Home (/)
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
                 WebView wv = getBridge() != null ? getBridge().getWebView() : null;
                 if (wv == null) {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
+                    moveTaskToBack(true);
                     return;
                 }
-                wv.evaluateJavascript(
-                    "(function(){var ev=new CustomEvent('cvr-android-back',{cancelable:true});return !window.dispatchEvent(ev);})()",
-                    result -> {
-                        if ("true".equals(result)) {
-                            return;
-                        }
+                String backScript =
+                    "(function(){" +
+                    "var ev1=new CustomEvent('cvr-android-back',{cancelable:true});" +
+                    "if(!window.dispatchEvent(ev1)) return 'CONSUMED';" +
+                    "var ev2=new CustomEvent('cvr-back-press',{cancelable:true});" +
+                    "if(!window.dispatchEvent(ev2)) return 'CONSUMED';" +
+                    "if(document.querySelector('[role=\"dialog\"]')) return 'CONSUMED';" +
+                    "var p=window.location.pathname||'/';" +
+                    "if(p!=='/' && p!=='/index.html') return 'NAV_BACK';" +
+                    "return 'EXIT';" +
+                    "})()";
+                wv.evaluateJavascript(backScript, rawResult -> {
+                    String result = rawResult == null ? "" : rawResult.replace("\"", "").trim();
+                    if ("CONSUMED".equals(result)) {
+                        return;
+                    }
+                    if ("NAV_BACK".equals(result)) {
                         if (wv.canGoBack()) {
                             wv.goBack();
                         } else {
-                            setEnabled(false);
-                            getOnBackPressedDispatcher().onBackPressed();
+                            wv.evaluateJavascript("window.history.replaceState(null,'','/');window.dispatchEvent(new PopStateEvent('popstate'));", null);
                         }
+                        return;
                     }
-                );
+                    if (wv.canGoBack()) {
+                        // Guard against stale history on Home: only exit when explicitly EXIT
+                        moveTaskToBack(true);
+                    } else {
+                        moveTaskToBack(true);
+                    }
+                });
             }
         });
     }
@@ -320,6 +362,27 @@ public class MainActivity extends BridgeActivity {
 
         CvrNativeBridge(MainActivity activity) {
             this.activity = activity;
+        }
+
+        @JavascriptInterface
+        public String getAppVersion() {
+            return activity.resolveAppVersion();
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(intent);
+                } catch (Exception e) {
+                    Toast.makeText(activity, "Unable to open link.", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
 
         @JavascriptInterface
