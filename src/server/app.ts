@@ -37,7 +37,15 @@ const LANDING_FILES: Readonly<Record<string, { file: string; contentType: string
   '/landing/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8', cacheControl: 'public, max-age=300' },
   '/landing/app.js': { file: 'app.js', contentType: 'application/javascript; charset=utf-8', cacheControl: 'public, max-age=300' },
   '/landing/releases.json': { file: 'releases.json', contentType: 'application/json; charset=utf-8', cacheControl: 'no-store' },
+  '/landing/cvr-logo.png': { file: 'cvr-logo.png', contentType: 'image/png', cacheControl: 'public, max-age=86400' },
 };
+const PWA_ICON_FILES = new Set([
+  'icon-192.png',
+  'icon-512.png',
+  'icon-maskable-512.png',
+  'apple-touch-icon.png',
+  'app-icon-1024.png',
+]);
 
 // Track 60s per-roll OTP cooldown ONLY after upstream returns HTTP 200
 const rollCooldownMap = new Map<string, number>();
@@ -676,6 +684,47 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     });
   });
   app.all('/landing/*', (c) => c.text('Not Found', 404));
+
+  // Serve PWA manifest, service worker, and icon suite cleanly BEFORE SPA fallback
+  app.get('/manifest.webmanifest', async (c) => {
+    const manifestPath = resolve(STATIC_ROOT, 'manifest.webmanifest');
+    if (!existsSync(manifestPath)) {
+      return c.text('Not Found', 404);
+    }
+    const body = await readFile(manifestPath);
+    return c.body(body, 200, {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    });
+  });
+
+  app.get('/sw.js', async (c) => {
+    const swPath = resolve(STATIC_ROOT, 'sw.js');
+    if (!existsSync(swPath)) {
+      return c.text('Not Found', 404);
+    }
+    const body = await readFile(swPath);
+    return c.body(body, 200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    });
+  });
+
+  app.get('/icons/:filename', async (c) => {
+    const filename = c.req.param('filename');
+    if (!PWA_ICON_FILES.has(filename)) {
+      return c.text('Not Found', 404);
+    }
+    const iconPath = resolve(STATIC_ROOT, 'icons', filename);
+    if (!existsSync(iconPath)) {
+      return c.text('Not Found', 404);
+    }
+    const body = await readFile(iconPath);
+    return c.body(body, 200, {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'public, max-age=86400',
+    });
+  });
 
   // Serve built SPA static assets from dist/
   if (existsSync(STATIC_ROOT)) {

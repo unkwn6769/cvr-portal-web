@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CVR College Portal",
+  "version": "1.0.0",
+  "identifier": "com.cvrportal.student",
+  "build": {
+    "frontendDist": "https://cvr-portal-m1jm.onrender.com"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "CVR College Portal",
+        "url": "https://cvr-portal-m1jm.onrender.com",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 390,
+        "minHeight": 640,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "nsis"],
+    "icon": ["../assets/app-icon-1024.png"],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

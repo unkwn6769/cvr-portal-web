@@ -1,0 +1,21 @@
+{
+  "name": "cvr-portal-capacitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated Capacitor wrapper for CVR College Portal (Android & iOS). Loads remote Render URL with native cookie persistence.",
+  "scripts": {
+    "sync": "cap sync",
+    "open:android": "cap open android",
+    "open:ios": "cap open ios",
+    "assets": "capacitor-assets generate --iconBackgroundColor '#FFFFFF' --splashBackgroundColor '#FFFFFF'"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/browser": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/ios": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0"
+  }
+}

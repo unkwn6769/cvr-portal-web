@@ -1,76 +1,100 @@
 /*
- * Minimal app-shell service worker.
- * - Caches static shell assets including /assets/* and /fonts/* ONLY.
- * - Strictly enforces NetworkOnly for /api/* and /healthz so NO student data,
- *   auth responses, PDFs, or SSO links are ever stored in browser Cache Storage.
+ * Minimal zero-storage app-shell service worker.
+ * - Caches static shell assets (icons, fonts, CSS/JS bundles) under a versioned cache key.
+ * - Purges outdated caches on activate.
+ * - Strictly bypasses /api/*, /api/auth/*, /api/files/*, /landing/*, /healthz,
+ *   blob: URLs, cross-origin requests, and all non-GET requests.
  */
 
-const CACHE_NAME = 'cvr-portal-shell-v2';
-const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/cvr-logo.svg', '/assets/cvr-logo.png'];
+const CACHE_NAME = 'cvr-portal-shell-v3';
+const SHELL_ASSETS = [
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/apple-touch-icon.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url)))
-    )
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url))))
   );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
       )
-    )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  const url = new URL(request.url);
 
-  if (request.method !== 'GET' || url.origin !== self.location.origin) {
+  // Never intercept non-GET requests or blob: URLs.
+  if (request.method !== 'GET' || request.url.startsWith('blob:')) {
     return;
   }
 
-  // Strictly NetworkOnly for all API, file streaming, auth, and health routes.
-  if (url.pathname.startsWith('/api/') || url.pathname === '/healthz') {
-    event.respondWith(fetch(request, { cache: 'no-store' }));
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
     return;
   }
 
-  // Network-first for HTML navigations so users always get fresh app shell.
-  if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match('/')));
+  if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Cache-first for static shell assets, fonts, and campus images.
+  // Strictly bypass (network-only, never cache) all API, auth, file, landing, and health routes.
   if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/landing') ||
+    url.pathname === '/healthz'
+  ) {
+    return;
+  }
+
+  // Never cache HTML navigations so auth/session redirects stay fresh.
+  if (request.mode === 'navigate') {
+    return;
+  }
+
+  // Cache-first only for static shell assets (icons, fonts, CSS/JS bundles, static images).
+  const isStaticAsset =
+    url.pathname.startsWith('/icons/') ||
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/fonts/') ||
-    url.pathname.endsWith('.svg') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css') ||
     url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.svg') ||
     url.pathname.endsWith('.jpg') ||
     url.pathname.endsWith('.ttf') ||
-    url.pathname.endsWith('.webmanifest')
-  ) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        });
-      })
-    );
+    url.pathname === '/manifest.webmanifest';
+
+  if (!isStaticAsset) {
+    return;
   }
+
+  event.respondWith(
+    caches.match(request).then((cached) => {
+      if (cached) return cached;
+      return fetch(request).then((response) => {
+        if (response && response.ok && response.type === 'basic') {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      });
+    })
+  );
 });

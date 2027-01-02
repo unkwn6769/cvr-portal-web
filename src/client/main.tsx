@@ -3,7 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './index.css';
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+const isLocalhost =
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1' ||
+  window.location.hostname === '[::1]';
+const canRegisterSw =
+  'serviceWorker' in navigator &&
+  import.meta.env.PROD &&
+  (window.location.protocol === 'https:' || isLocalhost);
+
+if (canRegisterSw) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {
       // Service worker registration is optional

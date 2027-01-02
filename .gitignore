@@ -9,3 +9,12 @@ coverage/
 .env
 .env.*
 !.env.example
+*.apk
+*.aab
+*.ipa
+*.dmg
+*.exe
+*.msi
+native/**/target/
+native/**/build/
+native/**/node_modules/
