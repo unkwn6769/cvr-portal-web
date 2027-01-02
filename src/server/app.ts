@@ -499,9 +499,34 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     }
 
     const baseOrigin = new URL(config.cvrApiBaseUrl).origin;
-    const targetUrl = new URL(validated.pathWithQuery, config.cvrApiBaseUrl);
-    if (targetUrl.origin !== baseOrigin) {
-      return c.json({ code: 'FILE_DENIED', message: 'Blocked unexpected file host.' }, 403);
+    const normalizedPath = rawFilePath.startsWith('/') ? rawFilePath : `/${rawFilePath}`;
+    const routeKind = /\/regulations\/file$/i.test(normalizedPath)
+      ? 'Regulations'
+      : /\/course-files\/(file|[^/]+)/i.test(normalizedPath)
+        ? 'Course File'
+        : /^\/erp-notice-files\//i.test(normalizedPath)
+          ? 'Circular'
+          : /\/pyq\//i.test(normalizedPath)
+            ? 'PYQ'
+            : /^\/event-portal\//i.test(normalizedPath)
+              ? 'Banner'
+              : 'File';
+
+    // Build ordered, strictly allow-listed candidate routes:
+    // always try the confirmed non-student route first, then the student-scoped variant ONLY on 404.
+    const candidatePaths: string[] = [];
+    const studentRegMatch = /^\/api\/v1\/students\/([A-Za-z0-9]{6,15})\/regulations\/file$/i.exec(normalizedPath);
+    const studentCourseMatch = /^\/api\/v1\/students\/([A-Za-z0-9]{6,15})\/course-files\/file$/i.exec(normalizedPath);
+    if (studentRegMatch) {
+      const primary = validateUpstreamFilePath('/api/v1/regulations/file', reqUrl.searchParams);
+      if (primary.ok && primary.pathWithQuery) candidatePaths.push(primary.pathWithQuery);
+      candidatePaths.push(validated.pathWithQuery);
+    } else if (studentCourseMatch) {
+      const primary = validateUpstreamFilePath('/api/v1/course-files/file', reqUrl.searchParams);
+      if (primary.ok && primary.pathWithQuery) candidatePaths.push(primary.pathWithQuery);
+      candidatePaths.push(validated.pathWithQuery);
+    } else {
+      candidatePaths.push(validated.pathWithQuery);
     }
 
     const installId = getOrCreateInstallId(c, config);
@@ -509,9 +534,11 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     const headers = buildUpstreamHeaders(config, installId, token, false);
     headers.set('Accept', validated.pdfOnly ? 'application/pdf,*/*;q=0.8' : 'application/pdf,image/*,*/*;q=0.5');
 
-    let upstreamRes: Response;
-    try {
-      upstreamRes = await fetch(targetUrl.toString(), {
+    const fetchCandidate = async (pathWithQuery: string): Promise<Response | null> => {
+      const targetUrl = new URL(pathWithQuery, config.cvrApiBaseUrl);
+      if (targetUrl.origin !== baseOrigin) return null;
+
+      let res = await fetch(targetUrl.toString(), {
         method: 'GET',
         headers,
         cache: 'no-store',
@@ -520,8 +547,8 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
       } as RequestInit);
 
       // Follow at most 1 safe HTTPS redirect (strip auth/app-key headers if cross-origin)
-      if ([301, 302, 303, 307, 308].includes(upstreamRes.status)) {
-        const location = upstreamRes.headers.get('location');
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const location = res.headers.get('location');
         if (location) {
           const redirUrl = new URL(location, targetUrl.toString());
           if (redirUrl.protocol === 'https:') {
@@ -529,7 +556,7 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
               redirUrl.origin === baseOrigin
                 ? headers
                 : new Headers({ Accept: headers.get('Accept') || 'application/pdf,*/*;q=0.8' });
-            upstreamRes = await fetch(redirUrl.toString(), {
+            res = await fetch(redirUrl.toString(), {
               method: 'GET',
               headers: redirHeaders,
               cache: 'no-store',
@@ -539,8 +566,28 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
           }
         }
       }
+      return res;
+    };
+
+    let upstreamRes: Response | null = null;
+    try {
+      for (let i = 0; i < candidatePaths.length; i++) {
+        const res = await fetchCandidate(candidatePaths[i]);
+        if (!res) continue;
+        upstreamRes = res;
+        if (res.status !== 404 || i === candidatePaths.length - 1) {
+          break;
+        }
+      }
     } catch {
-      return c.json({ code: 'UPSTREAM_ERROR', message: 'Could not retrieve file from upstream portal.' }, 502);
+      return c.json(
+        { code: 'UPSTREAM_ERROR', message: `Could not retrieve ${routeKind} file from upstream portal.` },
+        502
+      );
+    }
+
+    if (!upstreamRes) {
+      return c.json({ code: 'FILE_DENIED', message: 'Blocked unexpected file host.' }, 403);
     }
 
     const rotatedToken = upstreamRes.headers.get('x-new-token')?.trim();
@@ -566,7 +613,7 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
       return c.json(
         {
           code: 'FILE_ERROR',
-          message: `Requested file could not be loaded (upstream status ${upstreamRes.status}).`,
+          message: `${routeKind} file could not be loaded (upstream status ${upstreamRes.status}).`,
         },
         statusCode as 401 | 403 | 404 | 502
       );

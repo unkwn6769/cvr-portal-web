@@ -108,7 +108,8 @@ export function ResourcesPage() {
               ? null
               : buildRegulationFileProxyUrl(
                   reg.id,
-                  typeof reg.download_url === 'string' ? reg.download_url : null
+                  typeof reg.download_url === 'string' ? reg.download_url : null,
+                  activeRoll
                 );
 
             return (
@@ -200,7 +201,7 @@ export function ResourcesPage() {
             {filteredFiles.map((file, idx) => {
               const safeUrl = isDemo
                 ? null
-                : buildCourseFileProxyUrl(file.file_id, file.download_url);
+                : buildCourseFileProxyUrl(file.file_id, file.download_url, activeRoll);
               return (
                 <div
                   key={`${file.file_id || idx}`}

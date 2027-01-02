@@ -32,20 +32,32 @@ export function safeProxyFileUrl(rawUrl?: string | null): string | null {
 
 export function buildCourseFileProxyUrl(
   fileId?: string | number | null,
-  downloadUrl?: string | null
+  downloadUrl?: string | null,
+  roll?: string | null
 ): string | null {
   if (fileId !== undefined && fileId !== null && String(fileId).trim() !== '') {
-    return `/api/files/api/v1/course-files/file?id=${encodeURIComponent(String(fileId).trim())}`;
+    const encodedId = encodeURIComponent(String(fileId).trim());
+    const cleanRoll = roll ? String(roll).trim() : '';
+    if (cleanRoll && /^[A-Za-z0-9]{6,15}$/.test(cleanRoll)) {
+      return `/api/files/api/v1/students/${encodeURIComponent(cleanRoll)}/course-files/file?id=${encodedId}`;
+    }
+    return `/api/files/api/v1/course-files/file?id=${encodedId}`;
   }
   return safeProxyFileUrl(downloadUrl);
 }
 
 export function buildRegulationFileProxyUrl(
   id?: string | number | null,
-  downloadUrl?: string | null
+  downloadUrl?: string | null,
+  roll?: string | null
 ): string | null {
   if (id !== undefined && id !== null && String(id).trim() !== '') {
-    return `/api/files/api/v1/regulations/file?id=${encodeURIComponent(String(id).trim())}`;
+    const encodedId = encodeURIComponent(String(id).trim());
+    const cleanRoll = roll ? String(roll).trim() : '';
+    if (cleanRoll && /^[A-Za-z0-9]{6,15}$/.test(cleanRoll)) {
+      return `/api/files/api/v1/students/${encodeURIComponent(cleanRoll)}/regulations/file?id=${encodedId}`;
+    }
+    return `/api/files/api/v1/regulations/file?id=${encodedId}`;
   }
   return safeProxyFileUrl(downloadUrl);
 }
