@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -73,6 +73,69 @@ const ROUTE_TITLES: Record<string, string> = {
   '/settings': 'Settings & Diagnostics',
 };
 
+const PARENT_ROUTES: Record<string, string> = {
+  '/simulator': '/attendance',
+  '/attendance': '/',
+  '/results': '/',
+  '/profile': '/',
+  '/assignments': '/',
+  '/library': '/',
+  '/exams': '/',
+  '/hall-tickets': '/',
+  '/timetable': '/',
+  '/resources': '/',
+  '/events': '/',
+  '/circulars': '/',
+  '/notifications': '/',
+  '/fees': '/',
+  '/certificates': '/',
+  '/forms': '/',
+  '/mentor': '/',
+  '/leave': '/',
+  '/late-entries': '/',
+  '/remedial': '/',
+  '/grievances': '/',
+  '/hostel': '/',
+  '/id-card': '/',
+  '/calendar': '/',
+  '/settings': '/',
+};
+
+function AvatarCircle({
+  roll,
+  name,
+  initials,
+  isDemo,
+}: {
+  roll: string;
+  name: string;
+  initials: string;
+  isDemo: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [roll]);
+
+  if (!isDemo && roll && !failed) {
+    return (
+      <img
+        src={`/api/profile/photo?roll=${encodeURIComponent(roll)}`}
+        alt={name}
+        onError={() => setFailed(true)}
+        className="h-8 w-8 rounded-full object-cover border border-[#E6EBF2] bg-[#05245F] shrink-0"
+      />
+    );
+  }
+
+  return (
+    <span className="h-8 w-8 rounded-full bg-[#05245F] text-white text-xs font-bold flex items-center justify-center shrink-0">
+      {initials}
+    </span>
+  );
+}
+
 export function BrandLogo({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
   const [failed, setFailed] = useState(false);
   const dim = size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-20 w-20' : 'h-10 w-10';
@@ -111,10 +174,39 @@ export function Layout({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [demoBannerDismissed, setDemoBannerDismissed] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
 
   const isHome = location.pathname === '/';
   const pageTitle = ROUTE_TITLES[location.pathname] || 'Portal';
+  const parentPath = PARENT_ROUTES[location.pathname] || '/';
   const repoUrl = import.meta.env.VITE_REPO_URL || '';
+
+  // Automatically hide floating quick-action button whenever any dialog/modal is open
+  useEffect(() => {
+    const check = () => {
+      setModalOpen(Boolean(document.querySelector('[role="dialog"]')));
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+
+  // Close menus on Android hardware back button before navigating away
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (e.defaultPrevented) return;
+      if (menuOpen) {
+        e.preventDefault();
+        setMenuOpen(false);
+      } else if (chatOpen) {
+        e.preventDefault();
+        setChatOpen(false);
+      }
+    };
+    window.addEventListener('cvr-android-back', onBack);
+    return () => window.removeEventListener('cvr-android-back', onBack);
+  }, [menuOpen, chatOpen]);
 
   const notificationsQ = useQuery({
     queryKey: ['notifications'],
@@ -123,7 +215,14 @@ export function Layout({ children }: { children: ReactNode }) {
   });
 
   const unreadCount = (notificationsQ.data || []).filter((n) => !n.read).length;
-  const initials = (activeWard?.student_name || 'S').trim().charAt(0).toUpperCase();
+  const displayName = activeWard?.student_name || 'Student';
+  const initials = displayName.trim().charAt(0).toUpperCase() || 'S';
+
+  const handleBack = () => {
+    setMenuOpen(false);
+    setChatOpen(false);
+    navigate(parentPath, { replace: true });
+  };
 
   const handleLogout = async () => {
     setMenuOpen(false);
@@ -201,9 +300,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <div className="border-t border-[#E3E8F0] dark:border-slate-800 p-3 flex items-center justify-between">
           <Link to="/profile" className="flex items-center gap-2 min-w-0">
-            <span className="h-8 w-8 rounded-full bg-[#05245F] text-white text-xs font-bold flex items-center justify-center shrink-0">
-              {initials}
-            </span>
+            <AvatarCircle roll={activeRoll} name={displayName} initials={initials} isDemo={isDemo} />
             <span className="text-xs font-semibold truncate text-[#111827] dark:text-white">
               {activeWard?.roll_number || 'Profile'}
             </span>
@@ -251,126 +348,132 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        {/* Sticky White Top Bar (Mobile + Desktop utility right) */}
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-[#E6EBF2] dark:border-slate-800 px-4 sm:px-6 h-14">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {isHome ? (
-              <div className="flex items-center gap-2.5 lg:hidden">
-                <BrandLogo size="sm" />
-                <div className="leading-tight">
-                  <p className="font-brand text-sm font-bold text-[#05245F] dark:text-white tracking-wide">
-                    CVR
-                  </p>
-                  <p className="text-[10px] text-[#5B6475] dark:text-slate-400">
-                    College of Engineering
-                  </p>
+        {/* Sticky White Top Bar with safe-area top inset */}
+        <header
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+          className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-[#E6EBF2] dark:border-slate-800"
+        >
+          <div className="flex items-center justify-between gap-2 px-3 sm:px-6 h-14">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {isHome ? (
+                <div className="flex items-center gap-2.5 lg:hidden min-w-0">
+                  <BrandLogo size="sm" />
+                  <div className="leading-tight min-w-0">
+                    <p className="font-brand text-sm font-bold text-[#05245F] dark:text-white tracking-wide">
+                      CVR
+                    </p>
+                    <p className="text-[10px] text-[#5B6475] dark:text-slate-400 truncate">
+                      College of Engineering
+                    </p>
+                  </div>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleBack}
+                  className="inline-flex items-center gap-1 text-[#05245F] dark:text-white font-semibold text-sm cursor-pointer min-w-0 max-w-full"
+                >
+                  <ChevronLeft className="h-5 w-5 shrink-0" />
+                  <span className="truncate">{pageTitle}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              <Link
+                to="/hall-tickets"
+                className="inline-flex items-center gap-1 rounded-full bg-[#E8A400] hover:bg-[#d69600] text-white px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-bold shadow-xs"
+              >
+                <Ticket className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Hall Ticket</span>
+                <span className="hidden min-[380px]:inline sm:hidden">Ticket</span>
+              </Link>
+
+              <Link
+                to="/notifications"
+                className="relative p-1.5 rounded-full text-[#05245F] dark:text-slate-200 hover:bg-[#E8EEF9]"
+                aria-label="Notifications"
+              >
+                <Bell className="h-5 w-5" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 h-4.5 min-w-4.5 px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </Link>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((o) => !o)}
+                  className="inline-flex items-center gap-1 cursor-pointer"
+                  aria-label="Account menu"
+                >
+                  <AvatarCircle roll={activeRoll} name={displayName} initials={initials} isDemo={isDemo} />
+                  <ChevronDown className="h-3.5 w-3.5 text-[#5B6475]" />
+                </button>
+
+                {menuOpen && (
+                  <div className="absolute right-0 mt-2 w-52 cvr-card p-1.5 z-50 text-sm">
+                    <Link
+                      to="/profile"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-[#F5F7FB] dark:hover:bg-slate-800"
+                    >
+                      <User className="h-4 w-4 text-[#05245F]" /> Profile
+                    </Link>
+                    {wards.length > 1 && (
+                      <div className="px-3 py-1.5 border-y border-[#E3E8F0] my-1">
+                        <p className="text-[10px] font-semibold text-[#8A94A6] uppercase mb-1">Switch Ward</p>
+                        {wards.map((w) => (
+                          <button
+                            key={w.roll_number}
+                            type="button"
+                            onClick={() => {
+                              setActiveRoll(w.roll_number);
+                              setMenuOpen(false);
+                            }}
+                            className={classNames(
+                              'w-full text-left rounded-lg px-2 py-1 text-xs cursor-pointer',
+                              w.roll_number === activeRoll
+                                ? 'bg-[#E8EEF9] text-[#05245F] font-semibold'
+                                : 'hover:bg-[#F5F7FB]'
+                            )}
+                          >
+                            {w.student_name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <Link
+                      to="/settings"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-[#F5F7FB] dark:hover:bg-slate-800"
+                    >
+                      <Settings className="h-4 w-4 text-[#05245F]" /> Settings &amp; Diagnostics
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-[#B42318] hover:bg-[#FDECEA] cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" /> {isDemo ? 'Exit Demo' : 'Sign Out'}
+                    </button>
+                  </div>
+                )}
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => navigate(-1)}
-                className="inline-flex items-center gap-1.5 text-[#05245F] dark:text-white font-semibold text-sm cursor-pointer"
-              >
-                <ChevronLeft className="h-5 w-5" />
-                <span className="truncate">{pageTitle}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <Link
-              to="/hall-tickets"
-              className="inline-flex items-center gap-1 rounded-full bg-[#E8A400] hover:bg-[#d69600] text-white px-3 py-1 text-xs font-bold shadow-xs"
-            >
-              <Ticket className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Hall Ticket</span>
-              <span className="sm:hidden">Ticket</span>
-            </Link>
-
-            <Link
-              to="/notifications"
-              className="relative p-1.5 rounded-full text-[#05245F] dark:text-slate-200 hover:bg-[#E8EEF9]"
-              aria-label="Notifications"
-            >
-              <Bell className="h-5 w-5" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 h-4.5 min-w-4.5 px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {unreadCount > 9 ? '9+' : unreadCount}
-                </span>
-              )}
-            </Link>
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((o) => !o)}
-                className="inline-flex items-center gap-1 cursor-pointer"
-                aria-label="Account menu"
-              >
-                <span className="h-8 w-8 rounded-full bg-[#05245F] text-white text-xs font-bold flex items-center justify-center">
-                  {initials}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 text-[#5B6475]" />
-              </button>
-
-              {menuOpen && (
-                <div className="absolute right-0 mt-2 w-52 cvr-card p-1.5 z-50 text-sm">
-                  <Link
-                    to="/profile"
-                    onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-[#F5F7FB] dark:hover:bg-slate-800"
-                  >
-                    <User className="h-4 w-4 text-[#05245F]" /> Profile
-                  </Link>
-                  {wards.length > 1 && (
-                    <div className="px-3 py-1.5 border-y border-[#E3E8F0] my-1">
-                      <p className="text-[10px] font-semibold text-[#8A94A6] uppercase mb-1">Switch Ward</p>
-                      {wards.map((w) => (
-                        <button
-                          key={w.roll_number}
-                          type="button"
-                          onClick={() => {
-                            setActiveRoll(w.roll_number);
-                            setMenuOpen(false);
-                          }}
-                          className={classNames(
-                            'w-full text-left rounded-lg px-2 py-1 text-xs cursor-pointer',
-                            w.roll_number === activeRoll
-                              ? 'bg-[#E8EEF9] text-[#05245F] font-semibold'
-                              : 'hover:bg-[#F5F7FB]'
-                          )}
-                        >
-                          {w.student_name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <Link
-                    to="/settings"
-                    onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-[#F5F7FB] dark:hover:bg-slate-800"
-                  >
-                    <Settings className="h-4 w-4 text-[#05245F]" /> Settings &amp; Diagnostics
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    className="w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-[#B42318] hover:bg-[#FDECEA] cursor-pointer"
-                  >
-                    <LogOut className="h-4 w-4" /> {isDemo ? 'Exit Demo' : 'Sign Out'}
-                  </button>
-                </div>
-              )}
             </div>
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-5 pb-24">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-24">
           {children}
         </main>
 
-        <footer className="border-t border-[#E6EBF2] dark:border-slate-800 px-6 py-4 text-xs text-[#5B6475] dark:text-slate-400">
+        <footer
+          style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}
+          className="border-t border-[#E6EBF2] dark:border-slate-800 px-6 pt-4 text-xs text-[#5B6475] dark:text-slate-400"
+        >
           <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="h-4 w-4 text-[#168B72] shrink-0" />
@@ -390,36 +493,41 @@ export function Layout({ children }: { children: ReactNode }) {
         </footer>
       </div>
 
-      {/* Floating Green Quick-Action Chat Bubble */}
-      <div className="fixed bottom-5 right-5 z-40">
-        {chatOpen && (
-          <div className="mb-3 w-60 cvr-card p-2 space-y-1 text-xs shadow-lg">
-            <div className="px-2.5 py-1.5 font-bold text-[#05245F] flex items-center justify-between">
-              <span>Quick Help</span>
-              <button type="button" onClick={() => setChatOpen(false)} className="cursor-pointer">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <Link to="/mentor" onClick={() => setChatOpen(false)} className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-[#E8EEF9]">
-              <Users className="h-4 w-4 text-[#05245F]" /> Mentor Contact
-            </Link>
-            <Link to="/grievances" onClick={() => setChatOpen(false)} className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-[#E8EEF9]">
-              <MessageSquareWarning className="h-4 w-4 text-[#05245F]" /> Grievances
-            </Link>
-            <Link to="/settings" onClick={() => setChatOpen(false)} className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-[#E8EEF9]">
-              <Settings className="h-4 w-4 text-[#05245F]" /> API Diagnostics
-            </Link>
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={() => setChatOpen((v) => !v)}
-          className="h-14 w-14 rounded-full bg-[#25D366] hover:bg-[#128C7E] text-white shadow-lg flex items-center justify-center transition-colors cursor-pointer"
-          aria-label="Quick actions"
+      {/* Floating Green Quick-Action Chat Bubble (hidden when any modal/dialog is open) */}
+      {!modalOpen && (
+        <div
+          style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}
+          className="fixed right-4 sm:right-5 z-40"
         >
-          <MessageCircle className="h-6 w-6" />
-        </button>
-      </div>
+          {chatOpen && (
+            <div className="mb-3 w-60 cvr-card p-2 space-y-1 text-xs shadow-lg">
+              <div className="px-2.5 py-1.5 font-bold text-[#05245F] flex items-center justify-between">
+                <span>Quick Help</span>
+                <button type="button" onClick={() => setChatOpen(false)} className="cursor-pointer">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <Link to="/mentor" onClick={() => setChatOpen(false)} className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-[#E8EEF9]">
+                <Users className="h-4 w-4 text-[#05245F]" /> Mentor Contact
+              </Link>
+              <Link to="/grievances" onClick={() => setChatOpen(false)} className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-[#E8EEF9]">
+                <MessageSquareWarning className="h-4 w-4 text-[#05245F]" /> Grievances
+              </Link>
+              <Link to="/settings" onClick={() => setChatOpen(false)} className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-[#E8EEF9]">
+                <Settings className="h-4 w-4 text-[#05245F]" /> API Diagnostics
+              </Link>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setChatOpen((v) => !v)}
+            className="h-11 w-11 sm:h-14 sm:w-14 rounded-full bg-[#25D366] hover:bg-[#128C7E] text-white shadow-lg flex items-center justify-center transition-colors cursor-pointer"
+            aria-label="Quick actions"
+          >
+            <MessageCircle className="h-5 w-5 sm:h-6 sm:w-6" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

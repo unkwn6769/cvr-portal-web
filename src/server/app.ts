@@ -63,6 +63,7 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     imgSrc: ["'self'", 'data:', 'blob:'],
     fontSrc: ["'self'", 'data:'],
     connectSrc: ["'self'"],
+    workerSrc: ["'self'", 'blob:'],
     objectSrc: ["'none'"],
     baseUri: ["'self'"],
     frameAncestors: ["'none'"],
@@ -498,10 +499,66 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
   });
 
   // ---- Streaming Binary Pass-Through for PDFs & Event Banners ----
+  // ---- Origin-pinned Student Profile Photo Proxy ----
+  app.get('/api/profile/photo', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    const reqUrl = new URL(c.req.url);
+    const roll = (reqUrl.searchParams.get('roll') || '').trim().toUpperCase();
+    if (!roll || !isValidRollNumber(roll)) {
+      return c.json({ code: 'INVALID_ROLL', message: 'Invalid roll number.' }, 400);
+    }
+    const token = getSessionToken(c);
+    if (!token) {
+      return c.json({ code: 'UNAUTHORIZED', message: 'Session required.' }, 401);
+    }
+    if (!config.cvrAppKey) {
+      return c.text('Not Found', 404);
+    }
+    const installId = getOrCreateInstallId(c, config);
+    const headers = buildUpstreamHeaders(config, installId, token, false);
+    headers.set('Accept', 'image/*,*/*;q=0.5');
+    const baseOrigin = new URL(config.cvrApiBaseUrl).origin;
+    const candidates = [
+      `/api/v1/students/${encodeURIComponent(roll)}/photo`,
+      `/student-photos/${encodeURIComponent(roll)}.jpg`,
+      `/student-photos/${encodeURIComponent(roll)}.png`,
+    ];
+    try {
+      for (const path of candidates) {
+        const target = new URL(path, config.cvrApiBaseUrl);
+        if (target.origin !== baseOrigin) continue;
+        const res = await fetch(target.toString(), {
+          method: 'GET',
+          headers,
+          cache: 'no-store',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+        } as RequestInit);
+        const rotated = res.headers.get('x-new-token')?.trim();
+        if (rotated) setSessionCookie(c, config, rotated);
+        if (!res.ok) continue;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.startsWith('image/')) continue;
+        c.header('Content-Type', ct.split(';')[0].trim());
+        c.header('X-Content-Type-Options', 'nosniff');
+        c.header('Cache-Control', 'private, no-store');
+        return c.newResponse(res.body, 200);
+      }
+    } catch {
+      return c.text('Not Found', 404);
+    }
+    return c.text('Not Found', 404);
+  });
+
   app.get('/api/files/*', async (c) => {
     const reqUrl = new URL(c.req.url);
     const rawFilePath = reqUrl.pathname.replace(/^\/api\/files/, '') || '';
-    const validated = validateUpstreamFilePath(rawFilePath, reqUrl.searchParams);
+    const upstreamParams = new URLSearchParams(reqUrl.searchParams);
+    const wantsDownload = upstreamParams.get('download') === '1';
+    const requestedFilename = upstreamParams.get('filename') || '';
+    upstreamParams.delete('download');
+    upstreamParams.delete('filename');
+    const validated = validateUpstreamFilePath(rawFilePath, upstreamParams);
 
     if (!validated.ok || !validated.pathWithQuery) {
       return c.json({ code: 'FILE_DENIED', message: validated.error || 'File path rejected.' }, 403);
@@ -650,9 +707,16 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Cache-Control', isPdf ? 'private, no-store' : 'private, max-age=300');
 
-    const disposition = upstreamRes.headers.get('content-disposition');
-    if (disposition && /^(inline|attachment)/i.test(disposition)) {
-      c.header('Content-Disposition', disposition);
+    if (wantsDownload && isPdf) {
+      const rawBase = requestedFilename || rawFilePath.split('/').pop() || 'document.pdf';
+      const clean = rawBase.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'document.pdf';
+      const safeName = clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+      c.header('Content-Disposition', `attachment; filename="${safeName}"`);
+    } else {
+      const disposition = upstreamRes.headers.get('content-disposition');
+      if (disposition && /^(inline|attachment)/i.test(disposition)) {
+        c.header('Content-Disposition', disposition);
+      }
     }
 
     return c.newResponse(upstreamRes.body, 200);

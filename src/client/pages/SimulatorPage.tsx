@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, CalendarCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -20,6 +20,7 @@ import { WhatIfSimulatorCard } from '../components/attendance/WhatIfSimulatorCar
 
 export function SimulatorPage() {
   const { repo, activeRoll } = useAuth();
+  const navigate = useNavigate();
   const clock = getIstClock();
   const now = new Date();
   const monthInfo = useMemo(
@@ -212,13 +213,14 @@ export function SimulatorPage() {
         title="Bunk Planner & What-If Simulator"
         subtitle="Plan end-of-semester buffer, preview upcoming streaks, and apply projections directly to your Attendance Calendar."
         action={
-          <Link
-            to="/attendance"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6EBF2] bg-white hover:bg-[#E8EEF9] px-3.5 py-2 text-xs font-semibold text-[#05245F]"
+          <button
+            type="button"
+            onClick={() => navigate('/attendance', { replace: true })}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6EBF2] bg-white hover:bg-[#E8EEF9] px-3.5 py-2 text-xs font-semibold text-[#05245F] cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Attendance
-          </Link>
+          </button>
         }
       />
 

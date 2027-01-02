@@ -12,10 +12,59 @@ export interface PdfFetchSuccess {
 
 export type PdfFetchResult = PdfFetchSuccess | PdfFetchError;
 
+export interface CvrNativeBridge {
+  saveAndOpenPdf: (base64Data: string, filename: string, openViewer: boolean) => void;
+}
+
+declare global {
+  interface Window {
+    CVRNative?: CvrNativeBridge;
+  }
+}
+
+export function getCvrNativeBridge(): CvrNativeBridge | null {
+  if (typeof window === 'undefined') return null;
+  return window.CVRNative && typeof window.CVRNative.saveAndOpenPdf === 'function'
+    ? window.CVRNative
+    : null;
+}
+
+export function isAndroidWebView(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return Boolean(getCvrNativeBridge()) || /\bwv\b|Android.*Version\/\d/i.test(navigator.userAgent);
+}
+
 export function safePdfFilename(title: string): string {
   const cleaned = title.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
   if (!cleaned) return 'document.pdf';
   return cleaned.toLowerCase().endsWith('.pdf') ? cleaned : `${cleaned}.pdf`;
+}
+
+export function buildDownloadUrl(url: string, title: string): string {
+  try {
+    const parsed = new URL(url, window.location.origin);
+    parsed.searchParams.set('download', '1');
+    parsed.searchParams.set('filename', safePdfFilename(title));
+    return parsed.origin === window.location.origin
+      ? `${parsed.pathname}${parsed.search}`
+      : parsed.toString();
+  } catch {
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}download=1&filename=${encodeURIComponent(safePdfFilename(title))}`;
+  }
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read PDF bytes.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 /**
@@ -88,13 +137,52 @@ export function triggerBlobDownload(blobUrl: string, title: string): void {
   a.remove();
 }
 
+export async function openPdfExternallyOnNative(blob: Blob, title: string): Promise<boolean> {
+  const bridge = getCvrNativeBridge();
+  if (!bridge) return false;
+  const base64 = await blobToBase64(blob);
+  bridge.saveAndOpenPdf(base64, safePdfFilename(title), true);
+  return true;
+}
+
+export async function savePdfOnNativeOrWeb(
+  url: string,
+  blob: Blob | null,
+  blobUrl: string | null,
+  title: string
+): Promise<void> {
+  const bridge = getCvrNativeBridge();
+  if (bridge && blob) {
+    try {
+      const base64 = await blobToBase64(blob);
+      bridge.saveAndOpenPdf(base64, safePdfFilename(title), false);
+      return;
+    } catch {
+      // Fallback to HTTPS ?download=1 handled by Android DownloadListener
+    }
+  }
+  if (isAndroidWebView()) {
+    window.location.href = buildDownloadUrl(url, title);
+    return;
+  }
+  if (blobUrl) {
+    triggerBlobDownload(blobUrl, title);
+  } else {
+    window.location.href = buildDownloadUrl(url, title);
+  }
+}
+
 export async function downloadValidatedPdf(
   url: string,
   title: string
 ): Promise<PdfFetchError | null> {
+  if (isAndroidWebView() && !getCvrNativeBridge()) {
+    window.location.href = buildDownloadUrl(url, title);
+    return null;
+  }
   const result = await fetchValidatedPdfBlob(url);
   if (!result.ok) return result;
-  triggerBlobDownload(result.blobUrl, title);
+  await savePdfOnNativeOrWeb(url, result.blob, result.blobUrl, title);
   window.setTimeout(() => URL.revokeObjectURL(result.blobUrl), 2000);
   return null;
 }

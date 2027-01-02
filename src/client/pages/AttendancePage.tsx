@@ -31,6 +31,18 @@ import { Badge, Card, EmptyState, SegmentedTabs, Skeleton } from '../components/
 
 type Tab = 'overview' | 'subjects';
 
+interface SubjectHistoryRow {
+  id: string;
+  date: string;
+  period: string;
+  timeRange?: string;
+  topic?: string;
+  faculty?: string;
+  status: EditableStatus;
+  edited?: boolean;
+  source?: 'modified' | 'projected';
+}
+
 function AttendanceRing({
   percent,
   hasOverrides,
@@ -77,6 +89,18 @@ function StatusBadge({ status }: { status: EditableStatus }) {
   return <Badge variant="neutral">Not recorded</Badge>;
 }
 
+function normalizeCourseKey(val?: string | null): string {
+  return (val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeHistoryStatus(raw: unknown): EditableStatus {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'present' || s === 'p' || s === 'od' || s === 'attended') return 'present';
+  if (s === 'absent' || s === 'a' || s === 'missed') return 'absent';
+  if (s === 'rescheduled') return 'rescheduled';
+  return 'not_recorded';
+}
+
 export function AttendancePage() {
   const { repo, activeRoll, showPercentagesOverride } = useAuth();
   const clock = getIstClock();
@@ -95,6 +119,17 @@ export function AttendancePage() {
     return getMonthRange(d.getUTCFullYear(), d.getUTCMonth());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monthOffset]);
+
+  const prevMonthInfo = useMemo(() => {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    return getMonthRange(d.getUTCFullYear(), d.getUTCMonth());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentMonthInfo = useMemo(() => {
+    return getMonthRange(now.getUTCFullYear(), now.getUTCMonth());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const overviewQ = useQuery({
     queryKey: ['attendance-overview', activeRoll],
@@ -127,7 +162,37 @@ export function AttendancePage() {
     enabled: Boolean(activeRoll),
   });
 
-  // Derive stable semester key across months so switching months doesn't orphan edits
+  // Fetch previous & current month when Subject Detail modal opens so history isn't empty
+  const drawerPrevMonthQ = useQuery({
+    queryKey: ['attendance-daily', activeRoll, prevMonthInfo.from, prevMonthInfo.to],
+    queryFn: () => repo.getAttendanceDaily(activeRoll, prevMonthInfo.from, prevMonthInfo.to),
+    enabled: Boolean(activeRoll && subjectDrawer),
+  });
+
+  const drawerCurrentMonthQ = useQuery({
+    queryKey: ['attendance-daily', activeRoll, currentMonthInfo.from, currentMonthInfo.to],
+    queryFn: () => repo.getAttendanceDaily(activeRoll, currentMonthInfo.from, currentMonthInfo.to),
+    enabled: Boolean(activeRoll && subjectDrawer),
+  });
+
+  const courseHistoryQ = useQuery({
+    queryKey: ['attendance-course', activeRoll, subjectDrawer?.code],
+    queryFn: () => repo.getAttendanceCourse(activeRoll, subjectDrawer!.code),
+    enabled: Boolean(activeRoll && subjectDrawer?.code),
+    retry: false,
+  });
+
+  // Close subject drawer on Android hardware back button
+  useEffect(() => {
+    if (!subjectDrawer) return;
+    const onBack = (e: Event) => {
+      e.preventDefault();
+      setSubjectDrawer(null);
+    };
+    window.addEventListener('cvr-android-back', onBack);
+    return () => window.removeEventListener('cvr-android-back', onBack);
+  }, [subjectDrawer]);
+
   const semesterKey = useMemo(() => {
     const raw = semesterQ.data as Record<string, unknown> | undefined;
     if (raw && typeof raw.semester === 'string' && raw.semester.trim()) {
@@ -143,7 +208,6 @@ export function AttendancePage() {
     loadOverrides(activeRoll || 'anon', semesterKey)
   );
 
-  // Sync storage when roll or semester changes
   useEffect(() => {
     setSemConfig(loadSemesterConfig(activeRoll || 'anon', semesterKey));
     setOverrides(loadOverrides(activeRoll || 'anon', semesterKey));
@@ -160,10 +224,8 @@ export function AttendancePage() {
     };
   }, []);
 
-  // Always show exact percentages unless explicitly toggled off in Settings
   const showRowPercent = showPercentagesOverride;
 
-  // Manual fallback aggregation directly from raw API daily attendance slots
   const manualTotals = useMemo(() => {
     let present = 0;
     let total = 0;
@@ -240,13 +302,14 @@ export function AttendancePage() {
   const usingManualFallback =
     (ovTotal === null || ovTotal === 0) && semTotal === 0 && manualTotals.total > 0;
 
-  // Combine known API days (month + currently selected day) for accurate override deltas
   const knownApiDays = useMemo(() => {
     const map = new Map<string, NonNullable<typeof dailyMonthQ.data>['days'][number]>();
+    for (const d of drawerPrevMonthQ.data?.days || []) map.set(d.date, d);
+    for (const d of drawerCurrentMonthQ.data?.days || []) map.set(d.date, d);
     for (const d of dailyMonthQ.data?.days || []) map.set(d.date, d);
     for (const d of dailySelectedQ.data?.days || []) map.set(d.date, d);
     return Array.from(map.values());
-  }, [dailyMonthQ.data, dailySelectedQ.data]);
+  }, [drawerPrevMonthQ.data, drawerCurrentMonthQ.data, dailyMonthQ.data, dailySelectedQ.data]);
 
   const overrideDeltas = useMemo(
     () => computeOverrideDeltas(knownApiDays, overrides, semConfig.classesPerDay),
@@ -298,6 +361,97 @@ export function AttendancePage() {
     return Array.from(fromTt.values());
   }, [semesterQ.data?.subjects, manualTotals.subjects, timetableSlots]);
 
+  const subjectHistoryRows: SubjectHistoryRow[] = useMemo(() => {
+    if (!subjectDrawer) return [];
+    const targetCode = normalizeCourseKey(subjectDrawer.code);
+    const targetName = normalizeCourseKey(subjectDrawer.name);
+    const byKey = new Map<string, SubjectHistoryRow>();
+
+    // 1. Parse dedicated course-history endpoint if it returned records
+    const rawCourse = courseHistoryQ.data;
+    const rawList: unknown[] = Array.isArray(rawCourse)
+      ? rawCourse
+      : rawCourse && typeof rawCourse === 'object'
+        ? (() => {
+            const o = rawCourse as Record<string, unknown>;
+            for (const k of ['classes', 'sessions', 'records', 'history', 'days', 'slots', 'periods', 'data']) {
+              if (Array.isArray(o[k])) return o[k] as unknown[];
+            }
+            return [];
+          })()
+        : [];
+
+    rawList.forEach((item, idx) => {
+      if (!item || typeof item !== 'object') return;
+      const o = item as Record<string, unknown>;
+      const dateStr = typeof o.date === 'string' ? o.date.slice(0, 10) : '';
+      if (!dateStr) return;
+      const period = String(o.period ?? o.period_no ?? o.slot ?? '').trim() || `P${idx + 1}`;
+      const startTime = typeof o.start_time === 'string' ? o.start_time.slice(0, 5) : '';
+      const endTime = typeof o.end_time === 'string' ? o.end_time.slice(0, 5) : '';
+      const topic = String(o.topic_covered ?? o.topic ?? '').trim() || undefined;
+      const faculty = String(o.given_by ?? o.faculty ?? o.faculty_name ?? '').trim() || undefined;
+      const dayOv = overrides[dateStr];
+      const baseStatus = normalizeHistoryStatus(o.status ?? o.state);
+      const effectiveStatus = dayOv?.dayStatus || baseStatus;
+      const rowKey = `${dateStr}__${period}`;
+      byKey.set(rowKey, {
+        id: rowKey,
+        date: dateStr,
+        period,
+        timeRange: startTime && endTime ? `${startTime} - ${endTime}` : undefined,
+        topic,
+        faculty,
+        status: effectiveStatus,
+        edited: Boolean(dayOv?.dayStatus),
+        source: dayOv?.source,
+      });
+    });
+
+    // 2. Cross-filter all loaded monthly daily slots by normalized code or name (merged with overrides)
+    for (const day of knownApiDays) {
+      const dayOv = overrides[day.date];
+      day.slots.forEach((slot, idx) => {
+        const sc = normalizeCourseKey(slot.course_code);
+        const sn = normalizeCourseKey(slot.course_name);
+        const matches =
+          (targetCode && sc && sc === targetCode) ||
+          (targetName && sn && sn === targetName);
+        if (!matches) return;
+
+        const ovKey = slotOverrideKey(slot, idx);
+        const periodOverride = dayOv?.periodStatuses?.[ovKey];
+        const baseStatus = slotToEditableStatus(slot);
+        const effectiveStatus = periodOverride || dayOv?.dayStatus || baseStatus;
+        const edited = Boolean(periodOverride || dayOv?.dayStatus);
+        const rawSlot = slot as Record<string, unknown>;
+        const period = slot.period || `P${idx + 1}`;
+        const rowKey = `${day.date}__${period}`;
+
+        byKey.set(rowKey, {
+          id: rowKey,
+          date: day.date,
+          period,
+          timeRange:
+            slot.start_time && slot.end_time ? `${slot.start_time} - ${slot.end_time}` : undefined,
+          topic:
+            typeof rawSlot.topic === 'string' && rawSlot.topic.trim()
+              ? rawSlot.topic.trim()
+              : undefined,
+          faculty: slot.faculty || undefined,
+          status: effectiveStatus,
+          edited,
+          source: edited ? dayOv?.source : undefined,
+        });
+      });
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return b.period.localeCompare(a.period);
+    });
+  }, [subjectDrawer, courseHistoryQ.data, knownApiDays, overrides]);
+
   const shiftDate = (delta: number) => {
     const d = new Date(`${selectedDate}T12:00:00Z`);
     d.setUTCDate(d.getUTCDate() + delta);
@@ -318,7 +472,6 @@ export function AttendancePage() {
         status: hasAbsent ? 'absent' : hasPresent ? 'present' : 'not_recorded',
       });
     }
-    // Apply local overrides on top of API map
     for (const [dateIso, ov] of Object.entries(overrides)) {
       if (ov.dayStatus) {
         map.set(dateIso, { status: ov.dayStatus, source: ov.source });
@@ -458,7 +611,6 @@ export function AttendancePage() {
           onChange={setTab}
         />
 
-        {/* Prominent Reset to API Data Button */}
         <div className="flex items-center gap-2">
           {hasOverrides && !confirmReset && (
             <Badge variant={overrideDeltas.projectedCount > 0 ? 'info' : 'gold'}>
@@ -502,7 +654,6 @@ export function AttendancePage() {
         </div>
       </div>
 
-      {/* Undo Toast */}
       {undoSnapshot && (
         <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#05245F] px-4 py-2.5 text-xs text-white shadow-md">
           <span>All local edits and projections were cleared and fresh API data was loaded.</span>
@@ -516,7 +667,6 @@ export function AttendancePage() {
         </div>
       )}
 
-      {/* Link to dedicated Bunk Planner & What-If Simulator page */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#E8EEF9] px-4 py-2.5 text-xs text-[#05245F]">
         <span className="inline-flex items-center gap-2 font-medium">
           <Info className="h-4 w-4 shrink-0 text-[#0A4AA8]" />
@@ -542,7 +692,7 @@ export function AttendancePage() {
               <AttendanceRing percent={overallPct} hasOverrides={hasOverrides} />
               {totalCount === 0 && overallPct > 0 ? (
                 <div className="space-y-2">
-                  <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3 text-center">
                     <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
                       <p className="text-xl font-bold text-[#168B72] tabular-nums">—</p>
                       <p className="text-[11px] font-medium text-[#5B6475]">Present</p>
@@ -561,7 +711,7 @@ export function AttendancePage() {
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-3 text-center">
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-3 text-center">
                   <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
                     <p className="text-xl font-bold text-[#168B72] tabular-nums">{presentCount}</p>
                     <p className="text-[11px] font-medium text-[#5B6475]">Present</p>
@@ -579,51 +729,53 @@ export function AttendancePage() {
             </Card>
           )}
 
-          {/* 3. Editable Monthly Calendar */}
-          <Card className="space-y-4">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => setMonthOffset((m) => m - 1)}
-                className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer"
-                aria-label="Previous month"
-              >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-              <div className="text-center">
-                <p className="text-sm font-bold text-[#05245F] dark:text-white">{monthInfo.label}</p>
-                <p className="text-[11px] text-[#5B6475]">
-                  Tap a day to view · tap again to cycle status
+          {/* Editable Monthly Calendar — 320px-safe 7-column layout */}
+          <Card className="space-y-3 px-2.5 sm:px-5 py-4">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMonthOffset((m) => m - 1)}
+                  className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer shrink-0"
+                  aria-label="Previous month"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <p className="text-sm font-bold text-[#05245F] dark:text-white text-center truncate">
+                  {monthInfo.label}
                 </p>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMonthOffset((m) => m + 1)}
+                    className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer"
+                    aria-label="Next month"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dailyMonthQ.refetch()}
+                    className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#0A4AA8] cursor-pointer"
+                    aria-label="Refresh attendance"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setMonthOffset((m) => m + 1)}
-                  className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer"
-                  aria-label="Next month"
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dailyMonthQ.refetch()}
-                  className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#0A4AA8] cursor-pointer"
-                  aria-label="Refresh attendance"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </button>
-              </div>
+              <p className="text-[11px] text-[#5B6475] text-center">
+                Tap a day to view · tap again to cycle status
+              </p>
             </div>
 
-            <div className="grid grid-cols-7 gap-y-2 text-center">
+            <div className="grid grid-cols-7 w-full min-w-0 gap-x-0.5 gap-y-1.5 sm:gap-y-2 text-center">
               {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => (
-                <span key={i} className="text-[11px] font-semibold text-[#8A94A6]">
+                <span key={i} className="text-[11px] font-semibold text-[#8A94A6] min-w-0">
                   {d}
                 </span>
               ))}
               {calendarCells.map((cell, idx) => {
-                if (!cell.date) return <span key={idx} />;
+                if (!cell.date) return <span key={idx} className="min-w-0" />;
                 const info = monthDaysMap.get(cell.date);
                 const isToday = cell.date === clock.dateIso;
                 const isSelected = cell.date === selectedDate;
@@ -638,33 +790,34 @@ export function AttendancePage() {
                   ring = 'border-[#E8A400] border-dashed border-2 text-[#7A5A00] font-bold';
 
                 return (
-                  <button
-                    key={cell.date}
-                    type="button"
-                    onClick={() => handleCalendarCellClick(cell.date!)}
-                    className={`relative mx-auto h-9 w-9 rounded-full border text-xs tabular-nums flex items-center justify-center cursor-pointer transition-transform ${ring} ${
-                      isSelected ? 'bg-[#E8EEF9] scale-105 ring-2 ring-[#05245F]/20' : 'bg-white'
-                    }`}
-                    title={
-                      info?.source
-                        ? `${cell.date} (${info.source}: ${info.status})`
-                        : cell.date
-                    }
-                  >
-                    {cell.num}
-                    {info?.source && (
-                      <span
-                        className={`absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-white ${
-                          info.source === 'projected' ? 'bg-[#0A4AA8]' : 'bg-[#E8A400]'
-                        }`}
-                      />
-                    )}
-                  </button>
+                  <div key={cell.date} className="min-w-0 flex items-center justify-center">
+                    <button
+                      type="button"
+                      onClick={() => handleCalendarCellClick(cell.date!)}
+                      className={`relative w-full max-w-[36px] aspect-square rounded-full border text-[11px] sm:text-xs tabular-nums flex items-center justify-center cursor-pointer transition-transform ${ring} ${
+                        isSelected ? 'bg-[#E8EEF9] scale-105 ring-2 ring-[#05245F]/20' : 'bg-white'
+                      }`}
+                      title={
+                        info?.source
+                          ? `${cell.date} (${info.source}: ${info.status})`
+                          : cell.date
+                      }
+                    >
+                      {cell.num}
+                      {info?.source && (
+                        <span
+                          className={`absolute -top-0.5 -right-0.5 h-2 w-2 sm:h-2.5 sm:w-2.5 rounded-full border border-white ${
+                            info.source === 'projected' ? 'bg-[#0A4AA8]' : 'bg-[#E8A400]'
+                          }`}
+                        />
+                      )}
+                    </button>
+                  </div>
                 );
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-3.5 text-[11px] text-[#5B6475] pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-[#5B6475] pt-1">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-full bg-[#168B72]" /> Present
               </span>
@@ -683,20 +836,20 @@ export function AttendancePage() {
             </div>
           </Card>
 
-          {/* Daily Date Switcher & Editable Period Rows */}
+          {/* Daily Date Switcher — horizontal arrows never stack */}
           <Card className="p-0 overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E3E8F0]">
+            <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-[#E3E8F0]">
               <button
                 type="button"
                 onClick={() => shiftDate(-1)}
-                className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer"
+                className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer shrink-0"
                 aria-label="Previous day"
               >
                 <ChevronLeft className="h-5 w-5" />
               </button>
-              <div className="flex flex-col items-center gap-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-[#05245F] dark:text-white">
+              <div className="flex flex-col items-center gap-1 min-w-0 flex-1 text-center">
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <span className="text-xs sm:text-sm font-bold text-[#05245F] dark:text-white">
                     {formatDayHeading(selectedDate)}
                   </span>
                   {selectedDayOverride?.source === 'modified' && (
@@ -717,7 +870,7 @@ export function AttendancePage() {
               <button
                 type="button"
                 onClick={() => shiftDate(1)}
-                className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer"
+                className="p-1.5 rounded-full hover:bg-[#E8EEF9] text-[#05245F] cursor-pointer shrink-0"
                 aria-label="Next day"
               >
                 <ChevronRight className="h-5 w-5" />
@@ -884,49 +1037,110 @@ export function AttendancePage() {
       )}
 
       {subjectDrawer && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-[#05245F]/40 backdrop-blur-xs">
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 h-full p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E3E8F0] pb-3">
-              <div>
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#05245F]/40 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={subjectDrawer.name}
+          onClick={() => setSubjectDrawer(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-slate-900 h-full p-5 shadow-xl flex flex-col gap-4 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E3E8F0] pb-3 shrink-0">
+              <div className="min-w-0 pr-2">
                 <p className="text-xs font-semibold text-[#5B6475]">{subjectDrawer.code}</p>
-                <h3 className="text-base font-bold text-[#05245F]">{subjectDrawer.name}</h3>
+                <h3 className="text-base font-bold text-[#05245F] truncate">{subjectDrawer.name}</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setSubjectDrawer(null)}
-                className="p-1.5 rounded-full hover:bg-[#E8EEF9] cursor-pointer"
+                className="p-1.5 rounded-full hover:bg-[#E8EEF9] cursor-pointer shrink-0"
+                aria-label="Close subject details"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            {(() => {
-              const s = subjectsList.find((x) => x.course_code === subjectDrawer.code);
-              if (!s) return <EmptyState title="No details available" />;
-              const calc = calculateAttendanceBuffer(
-                s.attended,
-                s.total,
-                semConfig.targetPercent
-              );
-              return (
-                <div className="space-y-3 text-sm">
-                  <div className="grid grid-cols-2 gap-3 text-center">
-                    <div className="rounded-xl bg-[#DDF2EC] p-3">
-                      <p className="text-xl font-bold text-[#137A63] tabular-nums">{s.attended}</p>
-                      <p className="text-xs text-[#137A63]">Attended</p>
+
+            <div className="flex-1 overflow-y-auto space-y-4 pr-0.5">
+              {(() => {
+                const s = subjectsList.find((x) => x.course_code === subjectDrawer.code);
+                if (!s) return <EmptyState title="No details available" />;
+                const calc = calculateAttendanceBuffer(
+                  s.attended,
+                  s.total,
+                  semConfig.targetPercent
+                );
+                return (
+                  <div className="space-y-3 text-sm">
+                    <div className="grid grid-cols-2 gap-3 text-center">
+                      <div className="rounded-xl bg-[#DDF2EC] p-3">
+                        <p className="text-xl font-bold text-[#137A63] tabular-nums">{s.attended}</p>
+                        <p className="text-xs text-[#137A63]">Attended</p>
+                      </div>
+                      <div className="rounded-xl bg-[#E8EEF9] p-3">
+                        <p className="text-xl font-bold text-[#05245F] tabular-nums">{s.total}</p>
+                        <p className="text-xs text-[#05245F]">Total Held</p>
+                      </div>
                     </div>
-                    <div className="rounded-xl bg-[#E8EEF9] p-3">
-                      <p className="text-xl font-bold text-[#05245F] tabular-nums">{s.total}</p>
-                      <p className="text-xs text-[#05245F]">Total Held</p>
+                    <div className="rounded-xl bg-[#F5F7FB] p-3.5 text-xs text-[#1F2A44]">
+                      {calc.mustAttend > 0
+                        ? `Attend the next ${calc.mustAttend} consecutive classes to reach ${semConfig.targetPercent}%.`
+                        : `You can miss up to ${calc.canMiss} classes and stay above ${semConfig.targetPercent}%.`}
                     </div>
                   </div>
-                  <div className="rounded-xl bg-[#F5F7FB] p-3.5 text-xs">
-                    {calc.mustAttend > 0
-                      ? `Attend the next ${calc.mustAttend} consecutive classes to reach ${semConfig.targetPercent}%.`
-                      : `You can miss up to ${calc.canMiss} classes and stay above ${semConfig.targetPercent}%.`}
-                  </div>
+                );
+              })()}
+
+              {/* Per-Date Class History */}
+              <div className="space-y-2 pt-1 border-t border-[#E3E8F0]">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#05245F]">
+                    Class History ({subjectHistoryRows.length})
+                  </h4>
+                  {(drawerPrevMonthQ.isFetching || drawerCurrentMonthQ.isFetching || courseHistoryQ.isFetching) && (
+                    <span className="text-[10px] text-[#5B6475]">Loading…</span>
+                  )}
                 </div>
-              );
-            })()}
+
+                {subjectHistoryRows.length === 0 ? (
+                  <EmptyState
+                    title="No dated sessions yet"
+                    description="Per-date class records will appear here once attendance logs are loaded for this subject."
+                  />
+                ) : (
+                  <div className="divide-y divide-[#E3E8F0] rounded-xl border border-[#E6EBF2] overflow-hidden">
+                    {subjectHistoryRows.map((row) => (
+                      <div key={row.id} className="px-3 py-2.5 flex items-start justify-between gap-2 bg-white text-xs">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-bold text-[#111827] tabular-nums">
+                            {formatDayHeading(row.date)}
+                          </p>
+                          <p className="text-[11px] text-[#5B6475] tabular-nums">
+                            {row.period}{row.timeRange ? ` · ${row.timeRange}` : ''}
+                          </p>
+                          {row.topic && (
+                            <p className="text-[11px] text-[#5B6475] break-words">{row.topic}</p>
+                          )}
+                          {row.faculty && (
+                            <p className="text-[11px] text-[#8A94A6] truncate">{row.faculty}</p>
+                          )}
+                        </div>
+                        <div className="shrink-0 flex flex-col items-end gap-1 pt-0.5">
+                          <StatusBadge status={row.status} />
+                          {row.edited && (
+                            <Badge variant={row.source === 'projected' ? 'info' : 'gold'} className="text-[9px] px-1.5 py-0">
+                              {row.source === 'projected' ? 'Projected' : 'Modified'}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

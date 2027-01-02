@@ -48,8 +48,9 @@ function Row({
 }
 
 export function ProfilePage() {
-  const { repo, activeRoll, activeWard, wards, setActiveRoll, accountType } = useAuth();
+  const { repo, activeRoll, activeWard, wards, setActiveRoll, accountType, isDemo } = useAuth();
   const [tab, setTab] = useState<ProfileTab>(accountType === 'parent' ? 'parent' : 'student');
+  const [photoFailed, setPhotoFailed] = useState(false);
 
   const profileQuery = useQuery({
     queryKey: ['profile', activeRoll],
@@ -95,9 +96,18 @@ export function ProfilePage() {
               />
             </button>
 
-            <div className="mx-auto h-20 w-20 rounded-full bg-[#05245F] text-white flex items-center justify-center text-3xl font-bold shadow-sm">
-              {initial}
-            </div>
+            {!isDemo && activeRoll && !photoFailed ? (
+              <img
+                src={`/api/profile/photo?roll=${encodeURIComponent(activeRoll)}`}
+                alt={displayName}
+                onError={() => setPhotoFailed(true)}
+                className="mx-auto h-20 w-20 rounded-full object-cover border-2 border-[#E8EEF9] shadow-sm bg-[#05245F]"
+              />
+            ) : (
+              <div className="mx-auto h-20 w-20 rounded-full bg-[#05245F] text-white flex items-center justify-center text-3xl font-bold shadow-sm">
+                {initial}
+              </div>
+            )}
 
             <h2 className="mt-4 text-xl font-bold text-[#111827] dark:text-white">
               {displayName}

@@ -130,33 +130,33 @@ export function EndOfSemBunksCard({
       {expanded && (
         <div className="p-4 space-y-3.5">
           {/* 3 Stat Tiles */}
-          <div className="grid grid-cols-3 gap-2.5 text-center">
-            <div className="rounded-xl bg-[#F5F7FB] dark:bg-slate-800 border border-[#E6EBF2] dark:border-slate-700 py-2.5 px-2">
-              <p className="text-[10px] font-bold tracking-wider text-[#5B6475] uppercase">
+          <div className="grid grid-cols-3 gap-2 text-center items-stretch">
+            <div className="rounded-xl bg-[#F5F7FB] dark:bg-slate-800 border border-[#E6EBF2] dark:border-slate-700 py-2.5 px-1.5 flex flex-col justify-center min-w-0">
+              <p className="text-[10px] font-bold tracking-wider text-[#5B6475] uppercase whitespace-nowrap truncate">
                 REMAINING
               </p>
               <p className="text-lg font-bold text-[#05245F] dark:text-white tabular-nums mt-0.5">
                 {stats.remainingClasses}
               </p>
-              <p className="text-[10px] text-[#8A94A6] tabular-nums">
+              <p className="text-[10px] text-[#8A94A6] tabular-nums whitespace-nowrap">
                 {config.classesPerDay}/day
               </p>
             </div>
 
-            <div className="rounded-xl bg-[#F5F7FB] dark:bg-slate-800 border border-[#E6EBF2] dark:border-slate-700 py-2.5 px-2">
-              <p className="text-[10px] font-bold tracking-wider text-[#5B6475] uppercase">
+            <div className="rounded-xl bg-[#F5F7FB] dark:bg-slate-800 border border-[#E6EBF2] dark:border-slate-700 py-2.5 px-1.5 flex flex-col justify-center min-w-0">
+              <p className="text-[10px] font-bold tracking-wider text-[#5B6475] uppercase whitespace-nowrap truncate">
                 NEED TOTAL
               </p>
               <p className="text-lg font-bold text-[#0A4AA8] dark:text-sky-300 tabular-nums mt-0.5">
                 {stats.needTotal}
               </p>
-              <p className="text-[10px] text-[#8A94A6] tabular-nums">
+              <p className="text-[10px] text-[#8A94A6] tabular-nums whitespace-nowrap">
                 of {stats.finalTotal}
               </p>
             </div>
 
-            <div className="rounded-xl bg-[#F5F7FB] dark:bg-slate-800 border border-[#E6EBF2] dark:border-slate-700 py-2.5 px-2">
-              <p className="text-[10px] font-bold tracking-wider text-[#5B6475] uppercase">
+            <div className="rounded-xl bg-[#F5F7FB] dark:bg-slate-800 border border-[#E6EBF2] dark:border-slate-700 py-2.5 px-1.5 flex flex-col justify-center min-w-0">
+              <p className="text-[10px] font-bold tracking-wider text-[#5B6475] uppercase whitespace-nowrap truncate">
                 ABS. USED
               </p>
               <p
@@ -166,7 +166,7 @@ export function EndOfSemBunksCard({
               >
                 {stats.absUsed}
               </p>
-              <p className="text-[10px] text-[#8A94A6] tabular-nums">
+              <p className="text-[10px] text-[#8A94A6] tabular-nums whitespace-nowrap">
                 {isShortage ? `${Math.abs(stats.canStillMiss)} over` : `${stats.canStillMiss} left`}
               </p>
             </div>
