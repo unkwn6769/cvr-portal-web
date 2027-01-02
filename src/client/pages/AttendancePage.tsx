@@ -101,6 +101,21 @@ function normalizeHistoryStatus(raw: unknown): EditableStatus {
   return 'not_recorded';
 }
 
+function canonicalPeriodKey(period: string, timeRange?: string): string {
+  const trimmed = period.trim().toUpperCase();
+  const match = /^P?(\d{1,2})$/.exec(trimmed);
+  if (match) return `P${Number.parseInt(match[1], 10)}`;
+  const embedded = /PERIOD\s*(\d{1,2})/.exec(trimmed) || /SLOT\s*(\d{1,2})/.exec(trimmed);
+  if (embedded) return `P${Number.parseInt(embedded[1], 10)}`;
+  if (timeRange) return timeRange.replace(/\s+/g, '');
+  return trimmed || 'UNKNOWN';
+}
+
+function periodSortOrder(period: string): number {
+  const match = /^P?(\d{1,2})$/i.exec(period.trim());
+  return match ? Number.parseInt(match[1], 10) : 99;
+}
+
 export function AttendancePage() {
   const { repo, activeRoll, showPercentagesOverride } = useAuth();
   const clock = getIstClock();
@@ -381,25 +396,49 @@ export function AttendancePage() {
           })()
         : [];
 
+    const upsertRow = (candidate: SubjectHistoryRow) => {
+      const existing = byKey.get(candidate.id);
+      if (!existing) {
+        byKey.set(candidate.id, candidate);
+        return;
+      }
+      // Preserve user edits/overrides and richest metadata across duplicate API representations
+      const keepCandidateStatus =
+        Boolean(candidate.edited) || (!existing.edited && existing.status === 'not_recorded');
+      byKey.set(candidate.id, {
+        id: candidate.id,
+        date: candidate.date,
+        period: existing.period || candidate.period,
+        timeRange: existing.timeRange || candidate.timeRange,
+        topic: existing.topic || candidate.topic,
+        faculty: existing.faculty || candidate.faculty,
+        status: keepCandidateStatus ? candidate.status : existing.status,
+        edited: Boolean(existing.edited || candidate.edited),
+        source: candidate.edited ? candidate.source : existing.source,
+      });
+    };
+
     rawList.forEach((item, idx) => {
       if (!item || typeof item !== 'object') return;
       const o = item as Record<string, unknown>;
       const dateStr = typeof o.date === 'string' ? o.date.slice(0, 10) : '';
       if (!dateStr) return;
-      const period = String(o.period ?? o.period_no ?? o.slot ?? '').trim() || `P${idx + 1}`;
+      const rawPeriod = String(o.period ?? o.period_no ?? o.slot ?? '').trim();
       const startTime = typeof o.start_time === 'string' ? o.start_time.slice(0, 5) : '';
       const endTime = typeof o.end_time === 'string' ? o.end_time.slice(0, 5) : '';
+      const timeRange = startTime && endTime ? `${startTime} - ${endTime}` : undefined;
+      const canonicalPeriod = canonicalPeriodKey(rawPeriod || `P${idx + 1}`, timeRange);
       const topic = String(o.topic_covered ?? o.topic ?? '').trim() || undefined;
       const faculty = String(o.given_by ?? o.faculty ?? o.faculty_name ?? '').trim() || undefined;
       const dayOv = overrides[dateStr];
       const baseStatus = normalizeHistoryStatus(o.status ?? o.state);
       const effectiveStatus = dayOv?.dayStatus || baseStatus;
-      const rowKey = `${dateStr}__${period}`;
-      byKey.set(rowKey, {
+      const rowKey = `${dateStr}__${canonicalPeriod}`;
+      upsertRow({
         id: rowKey,
         date: dateStr,
-        period,
-        timeRange: startTime && endTime ? `${startTime} - ${endTime}` : undefined,
+        period: canonicalPeriod,
+        timeRange,
         topic,
         faculty,
         status: effectiveStatus,
@@ -425,15 +464,16 @@ export function AttendancePage() {
         const effectiveStatus = periodOverride || dayOv?.dayStatus || baseStatus;
         const edited = Boolean(periodOverride || dayOv?.dayStatus);
         const rawSlot = slot as Record<string, unknown>;
-        const period = slot.period || `P${idx + 1}`;
-        const rowKey = `${day.date}__${period}`;
+        const timeRange =
+          slot.start_time && slot.end_time ? `${slot.start_time} - ${slot.end_time}` : undefined;
+        const canonicalPeriod = canonicalPeriodKey(slot.period || `P${idx + 1}`, timeRange);
+        const rowKey = `${day.date}__${canonicalPeriod}`;
 
-        byKey.set(rowKey, {
+        upsertRow({
           id: rowKey,
           date: day.date,
-          period,
-          timeRange:
-            slot.start_time && slot.end_time ? `${slot.start_time} - ${slot.end_time}` : undefined,
+          period: canonicalPeriod,
+          timeRange,
           topic:
             typeof rawSlot.topic === 'string' && rawSlot.topic.trim()
               ? rawSlot.topic.trim()
@@ -448,7 +488,7 @@ export function AttendancePage() {
 
     return Array.from(byKey.values()).sort((a, b) => {
       if (a.date !== b.date) return b.date.localeCompare(a.date);
-      return b.period.localeCompare(a.period);
+      return periodSortOrder(b.period) - periodSortOrder(a.period);
     });
   }, [subjectDrawer, courseHistoryQ.data, knownApiDays, overrides]);
 

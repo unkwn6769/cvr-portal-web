@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -75,8 +76,13 @@ const CAMPUS_TILES: TileItem[] = [
 ];
 
 export function OverviewPage() {
-  const { repo, activeRoll, activeWard, accountType } = useAuth();
+  const { repo, activeRoll, activeWard, accountType, isDemo } = useAuth();
   const greeting = getIstGreeting();
+  const [photoFailed, setPhotoFailed] = useState(false);
+
+  useEffect(() => {
+    setPhotoFailed(false);
+  }, [activeRoll]);
 
   const profileQ = useQuery({
     queryKey: ['profile', activeRoll],
@@ -201,9 +207,18 @@ export function OverviewPage() {
         to="/profile"
         className="cvr-card p-4 flex items-center gap-4 hover:border-[#05245F]/25 transition-colors"
       >
-        <span className="h-14 w-14 rounded-full bg-[#05245F] text-white text-xl font-bold flex items-center justify-center shrink-0">
-          {initials}
-        </span>
+        {!isDemo && activeRoll && !photoFailed ? (
+          <img
+            src={`/api/profile/photo?roll=${encodeURIComponent(activeRoll)}`}
+            alt={displayName}
+            onError={() => setPhotoFailed(true)}
+            className="h-14 w-14 rounded-full object-cover border-2 border-[#E8EEF9] bg-[#05245F] shrink-0"
+          />
+        ) : (
+          <span className="h-14 w-14 rounded-full bg-[#05245F] text-white text-xl font-bold flex items-center justify-center shrink-0">
+            {initials}
+          </span>
+        )}
         <div className="flex-1 min-w-0">
           <p className="text-base font-bold text-[#111827] dark:text-white truncate">
             {displayName}

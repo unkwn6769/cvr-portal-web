@@ -86,22 +86,22 @@ export function EndOfSemBunksCard({
           <span className="h-8 w-8 rounded-xl bg-[#05245F] text-white flex items-center justify-center shrink-0">
             <CalendarDays className="h-4 w-4" />
           </span>
-          <div className="min-w-0">
-            <p className="text-xs sm:text-sm font-bold text-[#05245F] dark:text-white tabular-nums truncate">
-              End-of-Sem Bunks ({config.targetPercent}%):{' '}
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-sm font-bold text-[#05245F] dark:text-white tabular-nums leading-snug">
+              <span className="mr-1">End-of-Sem Bunks ({config.targetPercent}%):</span>
               {isShortage ? (
-                <span className="text-[#B42318]">
+                <span className="text-[#B42318] whitespace-nowrap">
                   {stats.isImpossible
                     ? `Short by ${stats.mustAttendFromNow - stats.remainingClasses} classes`
                     : `Need ${stats.mustAttendFromNow} classes`}
                 </span>
               ) : (
-                <span className="text-[#168B72]">
+                <span className="text-[#168B72] whitespace-nowrap">
                   {displayBunks} classes (~{displayDays}d) left
                 </span>
               )}
             </p>
-            <p className="text-[11px] text-[#5B6475] dark:text-slate-400 tabular-nums">
+            <p className="text-[11px] text-[#5B6475] dark:text-slate-400 tabular-nums leading-snug mt-0.5">
               through {formatReadableDate(config.endDate)} ({stats.workingDaysLeft} working days left)
               {usingManualFallback ? ' · Live daily totals' : ''}
             </p>
