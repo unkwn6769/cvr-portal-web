@@ -334,7 +334,7 @@ public class MainActivity extends BridgeActivity {
                     "return 'EXIT';" +
                     "})()";
                 wv.evaluateJavascript(backScript, rawResult -> {
-                    String result = rawResult == null ? "" : rawResult.replace("\"", "").trim();
+                    String result = rawResult == null ? "" : rawResult.replaceAll("^\"|\"$", "");
                     if ("CONSUMED".equals(result)) {
                         return;
                     }
