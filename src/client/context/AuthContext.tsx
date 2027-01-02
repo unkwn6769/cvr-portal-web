@@ -66,6 +66,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    let lastHiddenAt = 0;
+
+    async function verifySessionOnResume() {
+      if (isDemo || !authenticated) return;
+      try {
+        const session = await api.getSession();
+        if (cancelled) return;
+        if (session.authenticated) {
+          if (session.wards && session.wards.length > 0) {
+            setWards(session.wards);
+            setActiveRoll((prev) => prev || session.wards[0].roll_number);
+          }
+        } else {
+          // Confirm explicit logged-out state with one short re-check before redirecting to login
+          await new Promise((r) => setTimeout(r, 450));
+          if (cancelled) return;
+          const confirm = await api.getSession();
+          if (!cancelled && !confirm.authenticated) {
+            queryClient.clear();
+            setAuthenticated(false);
+            setWards([]);
+            setActiveRoll('');
+          }
+        }
+      } catch {
+        // Never clear auth or wipe state on transient 403/network errors during app resume
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        const awayMs = lastHiddenAt ? Date.now() - lastHiddenAt : 0;
+        if (awayMs >= 30_000) {
+          void verifySessionOnResume();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [authenticated, isDemo, queryClient]);
+
+  useEffect(() => {
+    let cancelled = false;
 
     async function bootstrap() {
       if (import.meta.env.VITE_ENABLE_DEMO_ACCOUNT === 'true') {
@@ -98,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       } catch {
-        // Stay logged out on error — never fall back to demo
+        // Stay logged out on initial bootstrap error — never fall back to demo
       } finally {
         if (!cancelled) setSessionChecked(true);
       }

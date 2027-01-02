@@ -426,7 +426,26 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function requestJsonWithHeaders<T>(
+function normalizeRequestKey(url: string): string {
+  try {
+    const parsed = new URL(url, window.location.origin);
+    parsed.searchParams.sort();
+    return `${parsed.pathname}?${parsed.searchParams.toString()}`;
+  } catch {
+    return url;
+  }
+}
+
+// Coalesce identical concurrent GET requests (e.g. burst of attendance/overview calls on mount/resume)
+const inFlightGetRequests = new Map<string, Promise<{ data: unknown; headers: Headers }>>();
+
+function jitteredBackoffMs(attempt: number): number {
+  const base = attempt === 0 ? 350 : 650;
+  const jitter = Math.floor(Math.random() * 250);
+  return Math.min(900, base + jitter);
+}
+
+async function executeRequestJsonWithHeaders<T>(
   url: string,
   endpointTemplate: string,
   schema?: z.ZodType<T, z.ZodTypeDef, unknown>,
@@ -436,6 +455,7 @@ async function requestJsonWithHeaders<T>(
   const start = performance.now();
   const method = (init?.method || 'GET').toUpperCase();
   const isSafeGet = method === 'GET' && !endpointTemplate.includes('/otp/');
+  const maxRetries = isSafeGet ? 2 : 0;
 
   let response: Response;
   try {
@@ -450,9 +470,9 @@ async function requestJsonWithHeaders<T>(
       },
     });
   } catch {
-    if (isSafeGet && attempt === 0) {
-      await sleep(600);
-      return requestJsonWithHeaders(url, endpointTemplate, schema, init, 1);
+    if (isSafeGet && attempt < maxRetries) {
+      await sleep(jitteredBackoffMs(attempt));
+      return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, attempt + 1);
     }
     const latencyMs = Math.round(performance.now() - start);
     recordDiagnostic({ method, endpointTemplate, status: 0, latencyMs });
@@ -487,16 +507,18 @@ async function requestJsonWithHeaders<T>(
     const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
     const code = typeof obj.code === 'string' ? obj.code : `HTTP_${response.status}`;
 
-    // Safe single retry on transient upstream/Cloudflare blocks for idempotent GETs ONLY
+    // Jittered retry on transient 403/upstream/Cloudflare bursts for idempotent GETs ONLY.
+    // Never retry ACCOUNT_BLOCKED, 401, or 429.
     const isTransient =
+      (response.status === 403 && code !== 'ACCOUNT_BLOCKED') ||
       code === 'UPSTREAM_BLOCKED' ||
       response.status === 502 ||
       response.status === 503 ||
       response.status === 504 ||
       (!contentType.includes('application/json') && response.status >= 500);
-    if (isSafeGet && attempt === 0 && isTransient) {
-      await sleep(600);
-      return requestJsonWithHeaders(url, endpointTemplate, schema, init, 1);
+    if (isSafeGet && attempt < maxRetries && isTransient) {
+      await sleep(jitteredBackoffMs(attempt));
+      return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, attempt + 1);
     }
 
     const message =
@@ -524,9 +546,9 @@ async function requestJsonWithHeaders<T>(
 
   // Unexpected non-JSON 200 HTML (e.g. Cloudflare challenge)
   if (!contentType.includes('application/json')) {
-    if (isSafeGet && attempt === 0) {
-      await sleep(600);
-      return requestJsonWithHeaders(url, endpointTemplate, schema, init, 1);
+    if (isSafeGet && attempt < maxRetries) {
+      await sleep(jitteredBackoffMs(attempt));
+      return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, attempt + 1);
     }
     throw new ApiClientError('Received an unexpected response from the portal. Please retry.', {
       status: response.status,
@@ -543,6 +565,33 @@ async function requestJsonWithHeaders<T>(
     data: parsed.success ? parsed.data : (payload as T),
     headers: response.headers,
   };
+}
+
+async function requestJsonWithHeaders<T>(
+  url: string,
+  endpointTemplate: string,
+  schema?: z.ZodType<T, z.ZodTypeDef, unknown>,
+  init?: RequestInit
+): Promise<{ data: T; headers: Headers }> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const canCoalesce = method === 'GET' && !endpointTemplate.includes('/otp/');
+  if (!canCoalesce) {
+    return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, 0);
+  }
+
+  const key = normalizeRequestKey(url);
+  const existing = inFlightGetRequests.get(key);
+  if (existing) {
+    return existing as Promise<{ data: T; headers: Headers }>;
+  }
+
+  const promise = executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, 0).finally(
+    () => {
+      inFlightGetRequests.delete(key);
+    }
+  );
+  inFlightGetRequests.set(key, promise as Promise<{ data: unknown; headers: Headers }>);
+  return promise;
 }
 
 async function requestJson<T>(

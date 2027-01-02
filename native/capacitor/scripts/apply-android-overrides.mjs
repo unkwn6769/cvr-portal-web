@@ -27,7 +27,39 @@ mkdirSync(targetResDir, { recursive: true });
 cpSync(overridesResDir, targetResDir, { recursive: true, force: true });
 console.log('[overrides] Copied res/ assets into', targetResDir);
 
-// 2. Patch AndroidManifest.xml to ensure FileProvider for content:// PDF viewer intents
+// 2. Ensure androidx.swiperefreshlayout dependency in android/app/build.gradle
+const appGradlePath = join(targetAndroidDir, 'app/build.gradle');
+if (existsSync(appGradlePath)) {
+  let gradle = readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('androidx.swiperefreshlayout:swiperefreshlayout')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    implementation "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0"`
+    );
+  }
+  if (!gradle.includes('buildToolsVersion')) {
+    gradle = gradle.replace(
+      'compileSdk rootProject.ext.compileSdkVersion',
+      "compileSdk rootProject.ext.compileSdkVersion\n    buildToolsVersion '35.0.0'"
+    );
+  }
+  writeFileSync(appGradlePath, gradle, 'utf8');
+  console.log('[overrides] Patched app/build.gradle');
+}
+
+// 3. Pin subprojects to installed buildToolsVersion 35.0.0 in root android/build.gradle
+const rootGradlePath = join(targetAndroidDir, 'build.gradle');
+if (existsSync(rootGradlePath)) {
+  let rootGradle = readFileSync(rootGradlePath, 'utf8');
+  const marker = '// CVR: pin all subprojects to installed buildToolsVersion 35.0.0';
+  if (!rootGradle.includes(marker)) {
+    rootGradle += `\n${marker}\nsubprojects { sub ->\n    sub.plugins.withId('com.android.library') {\n        sub.android.buildToolsVersion '35.0.0'\n    }\n    sub.plugins.withId('com.android.application') {\n        sub.android.buildToolsVersion '35.0.0'\n    }\n}\n`;
+    writeFileSync(rootGradlePath, rootGradle, 'utf8');
+    console.log('[overrides] Patched root build.gradle');
+  }
+}
+
+// 4. Patch AndroidManifest.xml to ensure FileProvider for content:// PDF viewer intents
 const manifestPath = join(targetAndroidDir, 'app/src/main/AndroidManifest.xml');
 if (existsSync(manifestPath)) {
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -59,7 +91,7 @@ if (existsSync(manifestPath)) {
   console.warn('[overrides] AndroidManifest.xml not found, skipped');
 }
 
-// 3. Locate MainActivity.java inside android/app/src/main/java/
+// 5. Locate MainActivity.java inside android/app/src/main/java/
 function findFileRecursive(dir, filename) {
   if (!existsSync(dir)) return null;
   for (const entry of readdirSync(dir)) {
@@ -97,9 +129,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -114,6 +149,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -122,6 +158,33 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 
 public class MainActivity extends BridgeActivity {
+    private SwipeRefreshLayout swipeRefreshLayout;
+    private volatile boolean refreshBlocked = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable stopRefreshRunnable = () -> {
+        if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
+            swipeRefreshLayout.setRefreshing(false);
+        }
+    };
+
+    void setRefreshBlocked(boolean blocked) {
+        this.refreshBlocked = blocked;
+        mainHandler.post(() -> {
+            if (swipeRefreshLayout != null) {
+                swipeRefreshLayout.setEnabled(!blocked);
+            }
+        });
+    }
+
+    void completeRefresh() {
+        mainHandler.removeCallbacks(stopRefreshRunnable);
+        mainHandler.post(() -> {
+            if (swipeRefreshLayout != null) {
+                swipeRefreshLayout.setRefreshing(false);
+            }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -155,6 +218,38 @@ public class MainActivity extends BridgeActivity {
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
             webView.addJavascriptInterface(new CvrNativeBridge(this), "CVRNative");
+
+            // Guarded SwipeRefreshLayout wrapping WebView (dispatches cvr-pull-refresh event instead of hard reload)
+            if (webView.getParent() instanceof ViewGroup && !(webView.getParent() instanceof SwipeRefreshLayout)) {
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                int idx = parent.indexOfChild(webView);
+                ViewGroup.LayoutParams lp = webView.getLayoutParams();
+                parent.removeView(webView);
+
+                SwipeRefreshLayout srl = new SwipeRefreshLayout(this);
+                srl.setColorSchemeColors(Color.parseColor("#05245F"), Color.parseColor("#0A4AA8"));
+                srl.setOnChildScrollUpCallback((parentLayout, child) ->
+                    refreshBlocked || webView.getScrollY() > 0
+                );
+                srl.setOnRefreshListener(() -> {
+                    mainHandler.removeCallbacks(stopRefreshRunnable);
+                    mainHandler.postDelayed(stopRefreshRunnable, 8000);
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('cvr-pull-refresh'))",
+                        null
+                    );
+                });
+
+                srl.addView(
+                    webView,
+                    new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                );
+                parent.addView(srl, idx, lp);
+                this.swipeRefreshLayout = srl;
+            }
 
             // Authenticated HTTPS file downloads via DownloadManager copying cvr_session cookie
             webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
@@ -225,6 +320,16 @@ public class MainActivity extends BridgeActivity {
 
         CvrNativeBridge(MainActivity activity) {
             this.activity = activity;
+        }
+
+        @JavascriptInterface
+        public void setRefreshBlocked(boolean blocked) {
+            activity.setRefreshBlocked(blocked);
+        }
+
+        @JavascriptInterface
+        public void onRefreshComplete() {
+            activity.completeRefresh();
         }
 
         private String sanitizeFilename(String raw) {

@@ -14,6 +14,8 @@ export type PdfFetchResult = PdfFetchSuccess | PdfFetchError;
 
 export interface CvrNativeBridge {
   saveAndOpenPdf: (base64Data: string, filename: string, openViewer: boolean) => void;
+  setRefreshBlocked?: (blocked: boolean) => void;
+  onRefreshComplete?: () => void;
 }
 
 declare global {

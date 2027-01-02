@@ -37,9 +37,13 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 60 * 1000,
+      gcTime: 10 * 60 * 1000,
       refetchOnWindowFocus: false,
+      // Keep last good rendered data visible during background revalidation or transient 403s
+      placeholderData: (previousData: unknown) => previousData,
       retry: (failureCount, error) => {
-        // Never auto-retry auth, policy-gate, blocked account, or rate-limit errors
+        // Never double-retry auth, policy-gate, blocked account, or rate-limit errors here
+        // (transient 403/network jittered retries are handled once inside live.ts)
         if (error instanceof ApiClientError) {
           if (
             error.status === 401 ||

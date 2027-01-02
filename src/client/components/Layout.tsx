@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   BookOpen,
@@ -17,6 +17,7 @@ import {
   LogOut,
   MessageCircle,
   MessageSquareWarning,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Ticket,
@@ -166,8 +167,46 @@ export function CampusBackground() {
   );
 }
 
+function isTouchInsideBlockedContainer(target: EventTarget | null): boolean {
+  let el = target instanceof HTMLElement ? target : null;
+  while (el && el !== document.body) {
+    if (el.getAttribute('role') === 'dialog') return true;
+    if (el.tagName === 'CANVAS') return true;
+    const cls = el.className;
+    if (typeof cls === 'string' && (cls.includes('overflow-x-auto') || cls.includes('grid-cols-7'))) {
+      return true;
+    }
+    const style = window.getComputedStyle(el);
+    if (
+      (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+      el.scrollWidth > el.clientWidth + 4
+    ) {
+      return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
+const REFRESH_QUERY_KEYS = [
+  ['profile'],
+  ['attendance-overview'],
+  ['attendance-semester'],
+  ['attendance-daily'],
+  ['attendance-day'],
+  ['attendance-course'],
+  ['semester-results'],
+  ['results-mid'],
+  ['backlogs'],
+  ['timetable'],
+  ['notifications'],
+  ['fees'],
+  ['fee-lock'],
+];
+
 export function Layout({ children }: { children: ReactNode }) {
   const { repo, isDemo, exitDemo, activeWard, wards, activeRoll, setActiveRoll, signOut } = useAuth();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -175,22 +214,146 @@ export function Layout({ children }: { children: ReactNode }) {
   const [chatOpen, setChatOpen] = useState(false);
   const [demoBannerDismissed, setDemoBannerDismissed] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [refreshToast, setRefreshToast] = useState<string | null>(null);
+  const refreshingRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   const isHome = location.pathname === '/';
   const pageTitle = ROUTE_TITLES[location.pathname] || 'Portal';
   const parentPath = PARENT_ROUTES[location.pathname] || '/';
   const repoUrl = import.meta.env.VITE_REPO_URL || '';
 
-  // Automatically hide floating quick-action button whenever any dialog/modal is open
+  const showRefreshToast = useCallback((message: string) => {
+    setRefreshToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setRefreshToast(null), 4000);
+  }, []);
+
+  // Automatically hide floating quick-action button & block native SwipeRefreshLayout when any dialog is open
   useEffect(() => {
     const check = () => {
-      setModalOpen(Boolean(document.querySelector('[role="dialog"]')));
+      const open = Boolean(document.querySelector('[role="dialog"]'));
+      setModalOpen(open);
+      window.CVRNative?.setRefreshBlocked?.(open);
     };
     check();
     const observer = new MutationObserver(check);
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const performGlobalRefresh = useCallback(async () => {
+    if (refreshingRef.current) {
+      window.CVRNative?.onRefreshComplete?.();
+      return;
+    }
+    refreshingRef.current = true;
+    setIsRefreshing(true);
+
+    const safetyTimer = window.setTimeout(() => {
+      refreshingRef.current = false;
+      setIsRefreshing(false);
+      window.CVRNative?.onRefreshComplete?.();
+    }, 8000);
+
+    try {
+      await Promise.allSettled(
+        REFRESH_QUERY_KEYS.map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey, refetchType: 'active' })
+        )
+      );
+      const anyActiveError = queryClient
+        .getQueryCache()
+        .getAll()
+        .some((q) => q.isActive() && q.state.status === 'error');
+      if (anyActiveError) {
+        showRefreshToast('Some items could not refresh right now. Showing last saved data.');
+      }
+    } catch {
+      showRefreshToast('Refresh failed. Showing last saved data.');
+    } finally {
+      window.clearTimeout(safetyTimer);
+      refreshingRef.current = false;
+      setIsRefreshing(false);
+      setPullDistance(0);
+      window.CVRNative?.onRefreshComplete?.();
+    }
+  }, [queryClient, showRefreshToast]);
+
+  // Listen for Android SwipeRefreshLayout or programmatic cvr-pull-refresh events
+  useEffect(() => {
+    const handler = () => {
+      void performGlobalRefresh();
+    };
+    window.addEventListener('cvr-pull-refresh', handler);
+    return () => window.removeEventListener('cvr-pull-refresh', handler);
+  }, [performGlobalRefresh]);
+
+  // Guarded web / PWA touch pull-to-refresh (skipped inside Android native WebView where SwipeRefreshLayout runs)
+  useEffect(() => {
+    if (window.CVRNative?.setRefreshBlocked) return;
+    let startY: number | null = null;
+    let pulling = false;
+    let latestPull = 0;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (modalOpen || refreshingRef.current || window.scrollY > 0) {
+        startY = null;
+        return;
+      }
+      if (isTouchInsideBlockedContainer(e.target)) {
+        startY = null;
+        return;
+      }
+      startY = e.touches[0]?.clientY ?? null;
+      pulling = false;
+      latestPull = 0;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (startY === null || window.scrollY > 0 || modalOpen) return;
+      const dy = (e.touches[0]?.clientY ?? startY) - startY;
+      if (dy > 12) {
+        pulling = true;
+        latestPull = Math.min(84, Math.round(dy * 0.5));
+        setPullDistance(latestPull);
+      } else {
+        pulling = false;
+        latestPull = 0;
+        setPullDistance(0);
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (pulling && latestPull >= 56) {
+        void performGlobalRefresh();
+      } else {
+        setPullDistance(0);
+      }
+      startY = null;
+      pulling = false;
+      latestPull = 0;
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [modalOpen, performGlobalRefresh]);
 
   // Close menus on Android hardware back button before navigating away
   useEffect(() => {
@@ -465,6 +628,33 @@ export function Layout({ children }: { children: ReactNode }) {
             </div>
           </div>
         </header>
+
+        {(isRefreshing || pullDistance > 14) && (
+          <div className="flex justify-center pt-2 px-3 pointer-events-none">
+            <div className="inline-flex items-center gap-2 rounded-full bg-[#05245F] text-white text-[11px] font-semibold px-3.5 py-1.5 shadow-sm">
+              <RefreshCw className={classNames('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
+              {isRefreshing
+                ? 'Refreshing…'
+                : pullDistance >= 56
+                  ? 'Release to refresh'
+                  : 'Pull to refresh'}
+            </div>
+          </div>
+        )}
+
+        {refreshToast && (
+          <div className="mx-3 sm:mx-6 mt-2 rounded-xl border border-[#F3D9A4] bg-[#FFF1D6] px-3.5 py-2 text-xs font-medium text-[#7A5A00] flex items-center justify-between gap-2">
+            <span>{refreshToast}</span>
+            <button
+              type="button"
+              onClick={() => setRefreshToast(null)}
+              className="p-0.5 cursor-pointer shrink-0"
+              aria-label="Dismiss notice"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-24">
           {children}
