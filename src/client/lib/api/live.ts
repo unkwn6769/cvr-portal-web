@@ -673,21 +673,80 @@ export const liveRepository: PortalRepository = {
   },
 
   async getCourseFiles(roll) {
-    const raw = await requestJson<unknown>(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/course-files`, '/api/v1/students/:roll/course-files');
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/course-files`,
+      '/api/v1/students/:roll/course-files'
+    );
+    // Confirmed HAR shape: { courses: [{ regulation, course_code, course_name, files: [{ id, title, size }] }] }
+    if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).courses)) {
+      const flattened: Array<Record<string, unknown>> = [];
+      for (const courseRaw of (raw as Record<string, unknown>).courses as unknown[]) {
+        if (!courseRaw || typeof courseRaw !== 'object') continue;
+        const c = courseRaw as Record<string, unknown>;
+        const files = Array.isArray(c.files) ? c.files : [];
+        for (const fRaw of files) {
+          if (!fRaw || typeof fRaw !== 'object') continue;
+          const f = fRaw as Record<string, unknown>;
+          flattened.push({
+            ...f,
+            regulation: String(c.regulation ?? f.regulation ?? '').trim(),
+            course_code: String(c.course_code ?? f.course_code ?? '').trim(),
+            course_name: String(c.course_name ?? f.course_name ?? '').trim(),
+            file_id: f.file_id ?? f.id,
+            title: String(f.title ?? c.course_name ?? 'Course File').trim(),
+            size: f.size,
+            download_url: typeof f.download_url === 'string' ? f.download_url : undefined,
+          });
+        }
+      }
+      const parsedFlat = z.array(CourseFileSchema).safeParse(flattened);
+      return parsedFlat.success ? parsedFlat.data : (flattened as z.infer<typeof CourseFileSchema>[]);
+    }
     const arr = unwrapArray(raw, ['files', 'course_files', 'data', 'items']);
     const parsed = z.array(CourseFileSchema).safeParse(arr);
     return parsed.success ? parsed.data : [];
   },
 
   async getPyq(roll) {
-    const raw = await requestJson<unknown>(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/pyq`, '/api/v1/students/:roll/pyq');
-    const arr = unwrapArray(raw, ['pyq', 'papers', 'bundles', 'data', 'items']);
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/pyq`,
+      '/api/v1/students/:roll/pyq'
+    );
+    // Confirmed HAR shape: { subjects: [{ subject_id, name, paper_count, page_count, latest_session, merged_version, updated_at, current }] }
+    const arr = unwrapArray(raw, ['subjects', 'pyq', 'papers', 'bundles', 'data', 'items']).map(
+      (item) => {
+        if (!item || typeof item !== 'object') return item;
+        const o = item as Record<string, unknown>;
+        const name = typeof o.name === 'string' ? o.name : undefined;
+        return {
+          ...o,
+          course_name: o.course_name ?? name,
+          title: o.title ?? name,
+          paper_count: typeof o.paper_count === 'number' ? o.paper_count : undefined,
+          latest_session: typeof o.latest_session === 'string' ? o.latest_session : undefined,
+        };
+      }
+    );
     const parsed = z.array(PyqItemSchema).safeParse(arr);
     return parsed.success ? parsed.data : [];
   },
 
   async getRegulations(roll) {
-    const raw = await requestJson<unknown>(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/regulations`, '/api/v1/students/:roll/regulations');
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/regulations`,
+      '/api/v1/students/:roll/regulations'
+    );
+    // Confirmed HAR shape: single object { id, title }
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      'id' in (raw as Record<string, unknown>) &&
+      'title' in (raw as Record<string, unknown>)
+    ) {
+      const parsedSingle = RegulationSchema.safeParse(raw);
+      return parsedSingle.success ? [parsedSingle.data] : [];
+    }
     const arr = unwrapArray(raw, ['regulations', 'data', 'items']);
     const parsed = z.array(RegulationSchema).safeParse(arr);
     return parsed.success ? parsed.data : [];
@@ -732,8 +791,59 @@ export const liveRepository: PortalRepository = {
     return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/late-entries`, '/api/v1/students/:roll/late-entries', LateEntriesResponseSchema);
   },
 
-  getSemesterResults(roll) {
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/results/semester`, '/api/v1/students/:roll/results/semester', SemesterResultsResponseSchema);
+  async getSemesterResults(roll) {
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/results/semester`,
+      '/api/v1/students/:roll/results/semester'
+    );
+    // Confirmed HAR shape: bare array [{ semester, sgpa: "9.05", cgpa: "9.12", courses: [...], withheld: [] }]
+    const list = Array.isArray(raw)
+      ? raw
+      : unwrapArray(raw, ['semesters', 'results', 'data', 'items']);
+    const semesters = list
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((s, idx) => {
+        const semNo = (s.sem_no ?? s.semester ?? idx + 1) as string | number;
+        const coursesRaw = Array.isArray(s.courses) ? s.courses : [];
+        const courses = coursesRaw
+          .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+          .map((c) => ({
+            ...c,
+            code: String(c.code ?? c.course_code ?? '').trim(),
+            name: String(c.name ?? c.course_name ?? c.code ?? c.course_code ?? '').trim(),
+            internal_marks: c.internal_marks as string | number | null | undefined,
+            external_marks: c.external_marks as string | number | null | undefined,
+            total: (c.total ?? c.total_marks) as string | number | null | undefined,
+            grade: String(c.grade ?? '').trim(),
+            grade_points: (c.grade_points ?? c.grade_point) as string | number | null | undefined,
+            credits: toNumberOrNull(c.credits) ?? 0,
+            exam_type: String(c.exam_type ?? 'Regular'),
+            reattempted: Boolean(c.reattempted),
+          }));
+        const withheldVal = Array.isArray(s.withheld) ? s.withheld.length > 0 : Boolean(s.withheld);
+        return {
+          ...s,
+          sem_no: semNo,
+          label: typeof s.label === 'string' ? s.label : `Semester ${semNo}`,
+          sgpa: toNumberOrNull(s.sgpa),
+          cgpa: toNumberOrNull(s.cgpa),
+          withheld: withheldVal,
+          courses,
+        };
+      });
+    const rootCgpa =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? toNumberOrNull((raw as Record<string, unknown>).cgpa)
+        : null;
+    const latestCgpa =
+      rootCgpa ??
+      [...semesters]
+        .sort((a, b) => (toNumberOrNull(b.sem_no) ?? 0) - (toNumberOrNull(a.sem_no) ?? 0))
+        .find((s) => s.cgpa !== null)?.cgpa ??
+      null;
+    const normalized = { cgpa: latestCgpa, semesters };
+    const parsed = SemesterResultsResponseSchema.safeParse(normalized);
+    return parsed.success ? parsed.data : normalized;
   },
 
   getLeaveRequests(roll) {

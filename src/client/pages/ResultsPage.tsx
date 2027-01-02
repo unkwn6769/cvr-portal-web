@@ -190,11 +190,6 @@ export function ResultsPage() {
     });
   }, [semesterQ.data]);
 
-  const hasYear2Plus = useMemo(
-    () => semesters.some((s) => s.year >= 2),
-    [semesters]
-  );
-
   const derivedCgpa = useMemo(() => {
     if (toNum(semesterQ.data?.cgpa) !== null) {
       return { value: toNum(semesterQ.data?.cgpa)!, calc: false };
@@ -284,12 +279,6 @@ export function ResultsPage() {
               <option value={0}>Year 1 • Current Semester</option>
             )}
           </select>
-
-          {!semesterQ.isLoading && !hasYear2Plus && (
-            <StatusNotice tone="info" title="Year context">
-              No Year 2 / Semester 3+ results returned by CVR API yet.
-            </StatusNotice>
-          )}
 
           <SegmentedTabs
             options={[

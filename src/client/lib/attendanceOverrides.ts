@@ -25,6 +25,9 @@ export interface SemesterConfig {
 export interface DayOverride {
   dayStatus?: EditableStatus;
   periodStatuses?: Record<string, EditableStatus>; // keyed by `${period}-${idx}` or slot key
+  /** Baseline API counts captured when a modification is made so switching months cannot drift totals. */
+  origPresent?: number;
+  origTotal?: number;
   source: 'modified' | 'projected';
   updatedAt: string;
 }
@@ -334,15 +337,31 @@ export function computeOverrideDeltas(
         }
       });
     } else if (ov.dayStatus) {
-      // Subtract original counted slots on this date if any existed in API
+      // Subtract original counted slots on this date.
+      // When the override's month is NOT currently loaded (e.g. edited Dec, viewing Feb),
+      // use the captured baseline origPresent/origTotal on the override instead of assuming 0.
+      const hasLoadedSlots = apiSlots.length > 0;
+      const hasSavedBaseline =
+        typeof ov.origPresent === 'number' && typeof ov.origTotal === 'number';
+
+      if (!hasLoadedSlots && !hasSavedBaseline && ov.source !== 'projected') {
+        // Unloaded past modified date without saved baseline — skip mutating totals to avoid drift.
+        continue;
+      }
+
       let origPresent = 0;
       let origTotal = 0;
-      for (const slot of apiSlots) {
-        const st = slotToEditableStatus(slot);
-        if (st === 'present' || st === 'absent') {
-          origTotal += 1;
-          if (st === 'present') origPresent += 1;
+      if (hasLoadedSlots) {
+        for (const slot of apiSlots) {
+          const st = slotToEditableStatus(slot);
+          if (st === 'present' || st === 'absent') {
+            origTotal += 1;
+            if (st === 'present') origPresent += 1;
+          }
         }
+      } else if (hasSavedBaseline) {
+        origPresent = ov.origPresent!;
+        origTotal = ov.origTotal!;
       }
 
       const daySize = origTotal > 0 ? origTotal : Math.max(1, classesPerDay);

@@ -127,14 +127,14 @@ export function AttendancePage() {
     enabled: Boolean(activeRoll),
   });
 
-  // Derive stable semester key for local storage isolation
+  // Derive stable semester key across months so switching months doesn't orphan edits
   const semesterKey = useMemo(() => {
     const raw = semesterQ.data as Record<string, unknown> | undefined;
     if (raw && typeof raw.semester === 'string' && raw.semester.trim()) {
       return raw.semester.trim();
     }
-    return monthInfo.from.slice(0, 7);
-  }, [semesterQ.data, monthInfo.from]);
+    return 'current';
+  }, [semesterQ.data]);
 
   const [semConfig, setSemConfig] = useState<SemesterConfig>(() =>
     loadSemesterConfig(activeRoll || 'anon', semesterKey)
@@ -353,13 +353,34 @@ export function AttendancePage() {
     return cells;
   }, [monthInfo]);
 
+  const getApiBaselineCounts = (dateIso: string): { origPresent: number; origTotal: number } | null => {
+    const apiDay = knownApiDays.find((d) => d.date === dateIso);
+    if (!apiDay || apiDay.slots.length === 0) return null;
+    let origPresent = 0;
+    let origTotal = 0;
+    for (const s of apiDay.slots) {
+      const st = slotToEditableStatus(s);
+      if (st === 'present' || st === 'absent') {
+        origTotal += 1;
+        if (st === 'present') origPresent += 1;
+      }
+    }
+    return { origPresent, origTotal };
+  };
+
   const handleCycleDay = (dateIso: string) => {
     const existing = monthDaysMap.get(dateIso)?.status || 'not_recorded';
     const nextStatus = cycleEditableStatus(existing);
+    const prevDay = overrides[dateIso];
+    const baseline =
+      typeof prevDay?.origPresent === 'number' && typeof prevDay?.origTotal === 'number'
+        ? { origPresent: prevDay.origPresent, origTotal: prevDay.origTotal }
+        : getApiBaselineCounts(dateIso);
     const next: OverridesMap = {
       ...overrides,
       [dateIso]: {
         dayStatus: nextStatus,
+        ...(baseline ? { origPresent: baseline.origPresent, origTotal: baseline.origTotal } : {}),
         source: 'modified',
         updatedAt: new Date().toISOString(),
       },
@@ -378,6 +399,10 @@ export function AttendancePage() {
   const handleCyclePeriod = (dateIso: string, key: string, current: EditableStatus) => {
     const nextStatus = cycleEditableStatus(current);
     const prevDay = overrides[dateIso];
+    const baseline =
+      typeof prevDay?.origPresent === 'number' && typeof prevDay?.origTotal === 'number'
+        ? { origPresent: prevDay.origPresent, origTotal: prevDay.origTotal }
+        : getApiBaselineCounts(dateIso);
     const next: OverridesMap = {
       ...overrides,
       [dateIso]: {
@@ -386,6 +411,7 @@ export function AttendancePage() {
           ...(prevDay?.periodStatuses || {}),
           [key]: nextStatus,
         },
+        ...(baseline ? { origPresent: baseline.origPresent, origTotal: baseline.origTotal } : {}),
         source: 'modified',
         updatedAt: new Date().toISOString(),
       },
