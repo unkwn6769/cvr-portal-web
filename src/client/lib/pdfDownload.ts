@@ -18,6 +18,11 @@ export interface CvrNativeBridge {
   onRefreshComplete?: () => void;
   getAppVersion?: () => string;
   openExternalUrl?: (url: string) => void;
+  canInstallPackages?: () => boolean;
+  openInstallPermissionSettings?: () => void;
+  cancelUpdateDownload?: () => void;
+  installCachedUpdate?: () => void;
+  downloadAndInstallUpdate?: (url: string) => void;
 }
 
 declare global {

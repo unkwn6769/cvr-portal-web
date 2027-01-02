@@ -111,7 +111,7 @@ if (existsSync(rootGradlePath)) {
   }
 }
 
-// 4. Patch AndroidManifest.xml (INTERNET permission, disable Android 13+ predictive back exit, FileProvider)
+// 4. Patch AndroidManifest.xml (INTERNET, REQUEST_INSTALL_PACKAGES, disable Android 13+ predictive back exit, FileProvider)
 const manifestPath = join(targetAndroidDir, 'app/src/main/AndroidManifest.xml');
 if (existsSync(manifestPath)) {
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -119,6 +119,12 @@ if (existsSync(manifestPath)) {
     manifest = manifest.replace(
       '<application',
       '    <uses-permission android:name="android.permission.INTERNET" />\n\n    <application'
+    );
+  }
+  if (!manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
+    manifest = manifest.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application'
     );
   }
   if (!manifest.includes('android:enableOnBackInvokedCallback=')) {
@@ -188,6 +194,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -196,6 +203,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
@@ -217,13 +225,30 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends BridgeActivity {
+    private static final String UPDATE_DIR_NAME = "updates";
+    private static final String UPDATE_APK_NAME = "cvr-portal-update.apk";
+    private static final String UPDATE_PART_NAME = "cvr-portal-update.apk.part";
+    private static final int MAX_REDIRECT_HOPS = 5;
+    private static final int CONNECT_TIMEOUT_MS = 15000;
+    private static final int READ_TIMEOUT_MS = 60000;
+
     private SwipeRefreshLayout swipeRefreshLayout;
     private volatile boolean refreshBlocked = false;
+    private final AtomicBoolean updateDownloading = new AtomicBoolean(false);
+    private final AtomicBoolean updateCancelRequested = new AtomicBoolean(false);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable stopRefreshRunnable = () -> {
         if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
@@ -261,9 +286,320 @@ public class MainActivity extends BridgeActivity {
         return "1.0.0";
     }
 
+    @SuppressWarnings("deprecation")
+    private long getPackageVersionCode(PackageInfo info) {
+        if (info == null) return -1L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return info.getLongVersionCode();
+        }
+        return info.versionCode;
+    }
+
+    private File getUpdatesDir() {
+        File dir = new File(getCacheDir(), UPDATE_DIR_NAME);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void clearUpdatesDir() {
+        File dir = new File(getCacheDir(), UPDATE_DIR_NAME);
+        if (!dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            f.delete();
+        }
+    }
+
+    private void cleanupStaleCachedUpdate() {
+        try {
+            File apk = new File(new File(getCacheDir(), UPDATE_DIR_NAME), UPDATE_APK_NAME);
+            if (!apk.exists()) return;
+            PackageManager pm = getPackageManager();
+            PackageInfo installed = pm.getPackageInfo(getPackageName(), 0);
+            PackageInfo archived = pm.getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+            if (archived == null || !getPackageName().equals(archived.packageName)) {
+                clearUpdatesDir();
+                return;
+            }
+            if (getPackageVersionCode(archived) <= getPackageVersionCode(installed)) {
+                clearUpdatesDir();
+            }
+        } catch (Exception ignored) {
+            // Non-fatal cleanup
+        }
+    }
+
+    boolean canInstallPackagesCompat() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return true;
+        }
+        return getPackageManager().canRequestPackageInstalls();
+    }
+
+    void openInstallPermissionSettingsCompat() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        mainHandler.post(() -> {
+            try {
+                Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                emitUpdateState("error", -1, 0, -1, "Could not open install permission settings.");
+            }
+        });
+    }
+
+    void emitUpdateState(String state, int progress, long downloadedBytes, long totalBytes, String message) {
+        mainHandler.post(() -> {
+            WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null) return;
+            try {
+                JSONObject detail = new JSONObject();
+                detail.put("state", state);
+                detail.put("progress", progress);
+                detail.put("downloadedBytes", downloadedBytes);
+                detail.put("totalBytes", totalBytes);
+                detail.put("message", message == null ? "" : message);
+                String script = "window.dispatchEvent(new CustomEvent('cvr-update-state',{detail:" + detail.toString() + "}))";
+                wv.evaluateJavascript(script, null);
+            } catch (Exception ignored) {
+                // Ignore JSON/WebView errors
+            }
+        });
+    }
+
+    private boolean isAllowedUpdateUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            URL url = new URL(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
+            if (url.getUserInfo() != null && !url.getUserInfo().isEmpty()) return false;
+            String host = url.getHost();
+            if (host == null || host.isEmpty()) return false;
+            String lower = host.toLowerCase(Locale.US);
+            return "github.com".equals(lower) || lower.endsWith(".githubusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean verifyDownloadedApk(File apkFile) {
+        if (apkFile == null || !apkFile.exists() || apkFile.length() <= 0) {
+            return false;
+        }
+        try {
+            PackageInfo info = getPackageManager().getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+            return info != null && getPackageName().equals(info.packageName);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        mainHandler.post(() -> {
+            try {
+                Uri contentUri = FileProvider.getUriForFile(
+                    this,
+                    getPackageName() + ".fileprovider",
+                    apkFile
+                );
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                emitUpdateState("installing", 100, apkFile.length(), apkFile.length(), "Opening Android installer…");
+            } catch (Exception e) {
+                emitUpdateState("error", -1, apkFile.length(), apkFile.length(), "Could not launch the Android package installer.");
+            }
+        });
+    }
+
+    void installCachedUpdateInternal() {
+        File apkFile = new File(new File(getCacheDir(), UPDATE_DIR_NAME), UPDATE_APK_NAME);
+        if (!verifyDownloadedApk(apkFile)) {
+            clearUpdatesDir();
+            emitUpdateState("error", -1, 0, -1, "No valid downloaded update was found. Please download again.");
+            return;
+        }
+        if (!canInstallPackagesCompat()) {
+            emitUpdateState(
+                "permission_required",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Enable Install unknown apps for CVR Portal to install this update."
+            );
+            return;
+        }
+        launchApkInstaller(apkFile);
+    }
+
+    void cancelUpdateDownloadInternal() {
+        updateCancelRequested.set(true);
+    }
+
+    void downloadAndInstallUpdateInternal(String rawUrl) {
+        if (!isAllowedUpdateUrl(rawUrl)) {
+            emitUpdateState("error", -1, 0, -1, "Invalid or untrusted update download URL.");
+            return;
+        }
+        if (!updateDownloading.compareAndSet(false, true)) {
+            return;
+        }
+        updateCancelRequested.set(false);
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            File partFile = null;
+            try {
+                clearUpdatesDir();
+                File updatesDir = getUpdatesDir();
+                partFile = new File(updatesDir, UPDATE_PART_NAME);
+                File finalApk = new File(updatesDir, UPDATE_APK_NAME);
+
+                emitUpdateState("downloading", -1, 0, -1, "Connecting to GitHub Releases…");
+
+                String currentUrl = rawUrl.trim();
+                int responseCode = -1;
+                for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+                    if (updateCancelRequested.get()) {
+                        clearUpdatesDir();
+                        emitUpdateState("cancelled", -1, 0, -1, "Download cancelled.");
+                        return;
+                    }
+                    if (!isAllowedUpdateUrl(currentUrl)) {
+                        emitUpdateState("error", -1, 0, -1, "Update redirect pointed to an untrusted host.");
+                        return;
+                    }
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                    URL parsedUrl = new URL(currentUrl);
+                    conn = (HttpURLConnection) parsedUrl.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                    conn.setReadTimeout(READ_TIMEOUT_MS);
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("User-Agent", "CVR-Portal-Android");
+                    conn.setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*");
+                    conn.connect();
+
+                    responseCode = conn.getResponseCode();
+                    if (responseCode == HttpURLConnection.HTTP_MOVED_PERM
+                        || responseCode == HttpURLConnection.HTTP_MOVED_TEMP
+                        || responseCode == HttpURLConnection.HTTP_SEE_OTHER
+                        || responseCode == 307
+                        || responseCode == 308) {
+                        String location = conn.getHeaderField("Location");
+                        if (location == null || location.trim().isEmpty()) {
+                            emitUpdateState("error", -1, 0, -1, "Redirect response was missing a Location header.");
+                            return;
+                        }
+                        URL resolved = new URL(parsedUrl, location.trim());
+                        currentUrl = resolved.toString();
+                        continue;
+                    }
+                    break;
+                }
+
+                if (conn == null || responseCode != HttpURLConnection.HTTP_OK) {
+                    emitUpdateState("error", -1, 0, -1, "Download failed (HTTP " + responseCode + ").");
+                    return;
+                }
+
+                long totalBytes;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    totalBytes = conn.getContentLengthLong();
+                } else {
+                    totalBytes = conn.getContentLength();
+                }
+
+                long downloadedBytes = 0;
+                int lastReportedPct = -2;
+                long lastEmitMs = 0L;
+                byte[] buffer = new byte[16 * 1024];
+
+                try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                     FileOutputStream fos = new FileOutputStream(partFile)) {
+                    int read;
+                    while ((read = is.read(buffer)) != -1) {
+                        if (updateCancelRequested.get()) {
+                            fos.close();
+                            clearUpdatesDir();
+                            emitUpdateState("cancelled", -1, downloadedBytes, totalBytes, "Download cancelled.");
+                            return;
+                        }
+                        fos.write(buffer, 0, read);
+                        downloadedBytes += read;
+
+                        long now = System.currentTimeMillis();
+                        int pct = totalBytes > 0 ? (int) Math.min(100L, (downloadedBytes * 100L) / totalBytes) : -1;
+                        if (pct != lastReportedPct || (now - lastEmitMs) >= 250L) {
+                            lastReportedPct = pct;
+                            lastEmitMs = now;
+                            emitUpdateState("downloading", pct, downloadedBytes, totalBytes, "Downloading update…");
+                        }
+                    }
+                    fos.flush();
+                }
+
+                if (downloadedBytes <= 0 || (totalBytes > 0 && downloadedBytes != totalBytes)) {
+                    clearUpdatesDir();
+                    emitUpdateState("error", -1, downloadedBytes, totalBytes, "Downloaded file was incomplete. Please try again.");
+                    return;
+                }
+
+                emitUpdateState("verifying", 100, downloadedBytes, totalBytes, "Verifying package…");
+
+                if (!partFile.renameTo(finalApk)) {
+                    clearUpdatesDir();
+                    emitUpdateState("error", -1, 0, -1, "Failed to finalize downloaded APK.");
+                    return;
+                }
+
+                if (!verifyDownloadedApk(finalApk)) {
+                    clearUpdatesDir();
+                    emitUpdateState("error", -1, 0, -1, "Downloaded file is not a valid CVR Portal update.");
+                    return;
+                }
+
+                if (!canInstallPackagesCompat()) {
+                    emitUpdateState(
+                        "permission_required",
+                        100,
+                        finalApk.length(),
+                        finalApk.length(),
+                        "Update verified. Allow Install unknown apps for CVR Portal to install."
+                    );
+                    return;
+                }
+
+                launchApkInstaller(finalApk);
+            } catch (Exception e) {
+                clearUpdatesDir();
+                emitUpdateState("error", -1, 0, -1, "Download error. Check your connection and try again.");
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                updateDownloading.set(false);
+                updateCancelRequested.set(false);
+            }
+        }, "cvr-apk-updater").start();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cleanupStaleCachedUpdate();
 
         // Edge-to-edge safe areas with light status/nav bars on #FFFFFF background
         Window window = getWindow();
@@ -435,6 +771,31 @@ public class MainActivity extends BridgeActivity {
                     Toast.makeText(activity, "Unable to open link.", Toast.LENGTH_SHORT).show();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public boolean canInstallPackages() {
+            return activity.canInstallPackagesCompat();
+        }
+
+        @JavascriptInterface
+        public void openInstallPermissionSettings() {
+            activity.openInstallPermissionSettingsCompat();
+        }
+
+        @JavascriptInterface
+        public void cancelUpdateDownload() {
+            activity.cancelUpdateDownloadInternal();
+        }
+
+        @JavascriptInterface
+        public void installCachedUpdate() {
+            activity.installCachedUpdateInternal();
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String rawUrl) {
+            activity.downloadAndInstallUpdateInternal(rawUrl);
         }
 
         @JavascriptInterface
