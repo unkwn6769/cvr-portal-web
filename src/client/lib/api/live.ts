@@ -71,17 +71,42 @@ function normalizePeriod(raw: unknown): string {
   return s || '';
 }
 
+function formatTimeHHMM(raw: unknown): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const s = String(raw).trim();
+  if (!s) return undefined;
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(s);
+  if (!match) return s;
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
 function normalizeSlotObject(raw: unknown, fallbackDay?: string): TimetableSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
   const day = normalizeDay(o.day ?? o.day_name ?? o.day_of_week ?? o.weekday ?? fallbackDay);
   const period = normalizePeriod(o.period ?? o.period_no ?? o.slot ?? o.slot_no ?? o.hour);
+  const periodNoMatch = /^P([1-7])$/.exec(period);
+  const periodNo = periodNoMatch ? Number.parseInt(periodNoMatch[1], 10) : undefined;
   const courseCode = String(o.course_code ?? o.subject_code ?? o.code ?? '').trim();
   const courseName = String(o.course_name ?? o.subject_name ?? o.subject ?? o.title ?? '').trim();
   const faculty = String(o.faculty ?? o.faculty_name ?? o.teacher ?? o.staff ?? '').trim();
   const room = o.room_label ?? o.room_no ?? o.room ?? o.venue ?? null;
-  const rawType = String(o.type ?? o.class_type ?? o.session_type ?? '').toLowerCase();
-  const type: TimetableSlot['type'] = rawType.includes('break') || rawType.includes('lunch')
+  const batch = o.batch_name ?? o.batch ?? null;
+  const startTime = formatTimeHHMM(o.start_time);
+  const endTime = formatTimeHHMM(o.end_time);
+  const rawType = String(
+    o.course_type ?? o.type ?? o.class_type ?? o.session_type ?? ''
+  ).toLowerCase();
+  const nameLower = courseName.toLowerCase();
+  const isLunchSlot =
+    rawType.includes('break') ||
+    rawType.includes('lunch') ||
+    nameLower === 'lunch' ||
+    nameLower.includes('lunch break') ||
+    (period === 'P5' && !courseCode && !courseName) ||
+    (startTime === '13:10' && endTime === '13:55' && !courseCode);
+
+  const type: TimetableSlot['type'] = isLunchSlot
     ? 'Break'
     : rawType.includes('lab') || rawType.includes('practical')
       ? 'Practical'
@@ -93,18 +118,23 @@ function normalizeSlotObject(raw: unknown, fallbackDay?: string): TimetableSlot 
   return {
     day: day || 'Monday',
     period: period || 'P1',
+    ...(periodNo !== undefined ? { period_no: periodNo } : {}),
     course_code: courseCode,
-    course_name: courseName || courseCode,
+    course_name: courseName || courseCode || (type === 'Break' ? 'Lunch' : ''),
     type,
     faculty,
     note: typeof o.note === 'string' ? o.note : null,
-    room_label: room ? String(room) : null,
-    batch_name: typeof o.batch_name === 'string' ? o.batch_name : null,
+    room_label: room !== null && String(room).trim() ? String(room).trim() : null,
+    batch_name: batch !== null && String(batch).trim() ? String(batch).trim() : null,
+    ...(startTime ? { start_time: startTime } : {}),
+    ...(endTime ? { end_time: endTime } : {}),
   };
 }
 
 export function normalizeTimetablePayload(payload: unknown): TimetableResponse {
   const slots: TimetableSlot[] = [];
+  let note: string | null = null;
+  let hasDaysArray = false;
 
   const pushArray = (arr: unknown[], fallbackDay?: string) => {
     for (const item of arr) {
@@ -117,30 +147,51 @@ export function normalizeTimetablePayload(payload: unknown): TimetableResponse {
     pushArray(payload);
   } else if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
-    const candidate = obj.slots ?? obj.timetable ?? obj.schedule ?? obj.data ?? obj.items;
-    if (Array.isArray(candidate)) {
-      pushArray(candidate);
-    } else if (candidate && typeof candidate === 'object') {
-      const nested = candidate as Record<string, unknown>;
-      for (const [key, val] of Object.entries(nested)) {
-        const dayName = normalizeDay(key);
-        if (Array.isArray(val)) {
-          pushArray(val, dayName || key);
-        }
+    if (typeof obj.note === 'string' && obj.note.trim()) {
+      note = obj.note.trim();
+    }
+
+    // First-class CVR live shape: { note, days: [{ day_of_week, day_name, periods: [...] }] }
+    if (Array.isArray(obj.days)) {
+      hasDaysArray = true;
+      for (const dayEntry of obj.days) {
+        if (!dayEntry || typeof dayEntry !== 'object') continue;
+        const d = dayEntry as Record<string, unknown>;
+        const dayLabel = normalizeDay(d.day_name ?? d.day_of_week ?? d.day ?? d.weekday);
+        const periods = Array.isArray(d.periods)
+          ? d.periods
+          : Array.isArray(d.slots)
+            ? d.slots
+            : [];
+        pushArray(periods, dayLabel);
       }
     } else {
-      for (const [key, val] of Object.entries(obj)) {
-        if (DAY_ALIASES[key.trim().toLowerCase()] && Array.isArray(val)) {
-          pushArray(val, normalizeDay(key));
+      const candidate = obj.slots ?? obj.timetable ?? obj.schedule ?? obj.data ?? obj.items;
+      if (Array.isArray(candidate)) {
+        pushArray(candidate);
+      } else if (candidate && typeof candidate === 'object') {
+        const nested = candidate as Record<string, unknown>;
+        for (const [key, val] of Object.entries(nested)) {
+          const dayName = normalizeDay(key);
+          if (Array.isArray(val)) {
+            pushArray(val, dayName || key);
+          }
+        }
+      } else {
+        for (const [key, val] of Object.entries(obj)) {
+          if (DAY_ALIASES[key.trim().toLowerCase()] && Array.isArray(val)) {
+            pushArray(val, normalizeDay(key));
+          }
         }
       }
     }
   }
 
   return {
+    note,
     slots,
     ...(payload && typeof payload === 'object' ? { raw_keys: Object.keys(payload as object) } : {}),
-    ...(slots.length === 0 && payload ? { raw_fallback: payload } : {}),
+    ...(!hasDaysArray && slots.length === 0 && payload ? { raw_fallback: payload } : {}),
   } as TimetableResponse;
 }
 

@@ -166,9 +166,31 @@ export const AttendanceDailySchema = z.object({
 export type AttendanceDaily = z.infer<typeof AttendanceDailySchema>;
 
 // ---- Timetable ----
+export const TimetablePeriodSchema = z.object({
+  period_no: z.union([z.number(), z.string()]).optional(),
+  course_code: z.string().optional().default(''),
+  course_name: z.string().optional().default(''),
+  course_type: z.string().optional(),
+  faculty_name: z.string().optional(),
+  room_label: z.string().nullable().optional(),
+  room_no: z.string().nullable().optional(),
+  batch_name: z.string().nullable().optional(),
+  start_time: z.string().optional(),
+  end_time: z.string().optional(),
+}).passthrough();
+export type TimetablePeriod = z.infer<typeof TimetablePeriodSchema>;
+
+export const TimetableDaySchema = z.object({
+  day_of_week: z.union([z.number(), z.string()]).optional(),
+  day_name: z.string().optional(),
+  periods: z.array(TimetablePeriodSchema).optional().default([]),
+}).passthrough();
+export type TimetableDay = z.infer<typeof TimetableDaySchema>;
+
 export const TimetableSlotSchema = z.object({
   day: z.string(),
   period: z.string(),
+  period_no: z.number().int().optional(),
   course_code: z.string().optional().default(''),
   course_name: z.string().optional().default(''),
   type: z.enum(['Theory', 'Practical', 'Break', 'Free', 'Other']).optional().default('Theory'),
@@ -176,10 +198,14 @@ export const TimetableSlotSchema = z.object({
   note: z.string().nullable().optional(),
   room_label: z.string().nullable().optional(),
   batch_name: z.string().nullable().optional(),
+  start_time: z.string().optional(),
+  end_time: z.string().optional(),
 }).passthrough();
 export type TimetableSlot = z.infer<typeof TimetableSlotSchema>;
 
 export const TimetableResponseSchema = z.object({
+  note: z.string().nullable().optional(),
+  days: z.array(TimetableDaySchema).optional(),
   slots: z.array(TimetableSlotSchema).optional().default([]),
 }).passthrough();
 export type TimetableResponse = z.infer<typeof TimetableResponseSchema>;
