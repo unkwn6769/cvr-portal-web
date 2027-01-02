@@ -141,6 +141,8 @@ jobs:
 
       - name: Setup Android SDK (build-tools 35.0.0)
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android build-tools 35.0.0 & platform 35
         shell: bash
