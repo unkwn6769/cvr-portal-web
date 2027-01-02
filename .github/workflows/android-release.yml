@@ -1,0 +1,314 @@
+name: Android Release Pipeline
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (X.Y.Z, e.g. 1.0.1)"
+        required: true
+        type: string
+      force_update:
+        description: "Require users on older builds to update"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "Optional release notes (include [force] to mark mandatory)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release-android:
+    name: Build, Sign & Publish Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version & compute versionCode
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_FORCE: ${{ inputs.force_update }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_VERSION="${INPUT_VERSION}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Invalid version '${RAW_VERSION}'. Expected X.Y.Z (optional leading v)."
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          if [ "$MAJOR" -gt 99 ] || [ "$MINOR" -gt 99 ] || [ "$PATCH" -gt 99 ]; then
+            echo "::error::Each version segment in '${VERSION}' must be between 0 and 99."
+            exit 1
+          fi
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION_CODE" -le 0 ]; then
+            echo "::error::Computed APP_VERSION_CODE must be a positive integer."
+            exit 1
+          fi
+
+          TAG_NAME="v${VERSION}"
+          NOTES="${INPUT_NOTES}"
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            if git rev-parse -q --verify "refs/tags/${TAG_NAME}" >/dev/null; then
+              TAG_BODY="$(git tag -l --format='%(contents)' "${TAG_NAME}")"
+              if [ -n "$TAG_BODY" ]; then
+                NOTES="$TAG_BODY"
+              fi
+            fi
+          fi
+
+          FORCE_UPDATE="false"
+          if [ "${INPUT_FORCE}" = "true" ] || echo "$NOTES" | grep -qi '\[force\]'; then
+            FORCE_UPDATE="true"
+          fi
+
+          APK_NAME="cvr-portal-v${VERSION}.apk"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/${APK_NAME}"
+
+          {
+            echo "version=${VERSION}"
+            echo "version_code=${VERSION_CODE}"
+            echo "tag_name=${TAG_NAME}"
+            echo "apk_name=${APK_NAME}"
+            echo "download_url=${DOWNLOAD_URL}"
+            echo "force_update=${FORCE_UPDATE}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "notes<<__CVR_NOTES_EOF__"
+            printf '%s\n' "$NOTES"
+            echo "__CVR_NOTES_EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Release target: ${TAG_NAME} (versionCode=${VERSION_CODE}, forceUpdate=${FORCE_UPDATE})"
+
+      - name: Verify required signing secrets
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [ -z "${ANDROID_KEYSTORE_BASE64}" ] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "${ANDROID_KEY_ALIAS}" ] && MISSING+=("ANDROID_KEY_ALIAS")
+          [ -z "${ANDROID_KEY_PASSWORD}" ] && MISSING+=("ANDROID_KEY_PASSWORD")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub Secrets: ${MISSING[*]}"
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK (build-tools 35.0.0)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build-tools 35.0.0 & platform 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "build-tools;35.0.0" "platforms;android-35"
+
+      - name: Build web bundle
+        env:
+          VITE_ENABLE_DEMO_ACCOUNT: "false"
+        run: |
+          npm ci
+          npm run build
+
+      - name: Prepare Capacitor Android project & apply overrides
+        working-directory: native/capacitor
+        env:
+          APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          APP_VERSION_NAME: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          mkdir -p www
+          if [ ! -f www/index.html ]; then
+            echo '<!doctype html><html><body></body></html>' > www/index.html
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          node scripts/apply-android-overrides.mjs
+
+      - name: Decode release keystore into RUNNER_TEMP
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        working-directory: native/capacitor/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease
+
+      - name: Package, verify badging & verify APK signature
+        id: apk
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+          EXPECTED_CODE: ${{ steps.meta.outputs.version_code }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/release-out"
+          mkdir -p "$OUT_DIR"
+          RAW_APK="native/capacitor/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Expected release APK not found at ${RAW_APK}"
+            exit 1
+          fi
+          TARGET_APK="${OUT_DIR}/${APK_NAME}"
+          cp "$RAW_APK" "$TARGET_APK"
+
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          BADGING="$("${BUILD_TOOLS}/aapt2" dump badging "$TARGET_APK" | head -n 5)"
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "name='com.cvrportal.student'"
+          echo "$BADGING" | grep -q "versionCode='${EXPECTED_CODE}'"
+          echo "$BADGING" | grep -q "versionName='${EXPECTED_VERSION}'"
+
+          "${BUILD_TOOLS}/apksigner" verify --print-certs "$TARGET_APK"
+
+          SHA256="$(sha256sum "$TARGET_APK" | awk '{print $1}')"
+          SIZE_LABEL="$(du -h "$TARGET_APK" | cut -f1)"
+          {
+            echo "apk_path=${TARGET_APK}"
+            echo "sha256=${SHA256}"
+            echo "size_label=${SIZE_LABEL}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: CVR Portal ${{ steps.meta.outputs.tag_name }}
+          body: ${{ steps.meta.outputs.notes }}
+          files: ${{ steps.apk.outputs.apk_path }}
+
+      - name: Verify published APK download URL is live
+        shell: bash
+        env:
+          DOWNLOAD_URL: ${{ steps.meta.outputs.download_url }}
+        run: |
+          set -euo pipefail
+          curl -fsIL --retry 5 --retry-delay 3 --retry-all-errors "$DOWNLOAD_URL" >/dev/null
+          echo "Verified live release asset: ${DOWNLOAD_URL}"
+
+      - name: Update landing/releases.json & push to main
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_URL: ${{ steps.meta.outputs.download_url }}
+          RELEASE_FILENAME: ${{ steps.meta.outputs.apk_name }}
+          RELEASE_SIZE: ${{ steps.apk.outputs.size_label }}
+          RELEASE_SHA256: ${{ steps.apk.outputs.sha256 }}
+          RELEASE_FORCE: ${{ steps.meta.outputs.force_update }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout main
+          git pull --rebase origin main
+
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = 'landing/releases.json';
+          const data = JSON.parse(fs.readFileSync(path, 'utf8'));
+          const today = new Date().toISOString().slice(0, 10);
+          data.version = process.env.RELEASE_VERSION;
+          data.published_at = today;
+          data.platforms = data.platforms || {};
+          data.platforms.android = {
+            ...(data.platforms.android || {}),
+            label: 'Android',
+            subtitle: 'Capacitor APK (Android 10+)',
+            url: process.env.RELEASE_URL,
+            filename: process.env.RELEASE_FILENAME,
+            sizeLabel: process.env.RELEASE_SIZE,
+            sha256: process.env.RELEASE_SHA256,
+            status: 'ready',
+            forceUpdate: process.env.RELEASE_FORCE === 'true',
+            releaseNotes: (process.env.RELEASE_NOTES || '').trim(),
+          };
+          fs.writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+          EOF
+
+          if git diff --quiet landing/releases.json; then
+            echo "landing/releases.json already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add landing/releases.json
+          git commit -m "Update releases.json for Android v${RELEASE_VERSION}"
+          git push origin main
+
+      - name: Remove temporary keystore
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/release.keystore"

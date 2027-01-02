@@ -138,25 +138,45 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     let latestVersion = process.env.APP_LATEST_VERSION?.trim() || '';
     let downloadUrl = process.env.APP_DOWNLOAD_URL?.trim() || '';
     let releaseNotes = process.env.APP_RELEASE_NOTES?.trim() || '';
-    const forceUpdate = /^(1|true|yes)$/i.test(process.env.APP_FORCE_UPDATE?.trim() || '');
+    const envForceRaw = process.env.APP_FORCE_UPDATE?.trim() || '';
+    let forceUpdate = envForceRaw ? /^(1|true|yes)$/i.test(envForceRaw) : false;
 
-    if (!latestVersion || !downloadUrl) {
+    if (!latestVersion || !downloadUrl || !releaseNotes || !envForceRaw) {
       const releasesPath = resolve(LANDING_ROOT, 'releases.json');
       if (existsSync(releasesPath)) {
         try {
           const parsed = JSON.parse(await readFile(releasesPath, 'utf8')) as {
             version?: string;
             notes?: string;
-            platforms?: { android?: { url?: string } };
+            forceUpdate?: boolean;
+            platforms?: {
+              android?: {
+                url?: string;
+                forceUpdate?: boolean;
+                releaseNotes?: string;
+              };
+            };
           };
+          const android = parsed.platforms?.android;
           if (!latestVersion && typeof parsed.version === 'string' && parsed.version.trim()) {
             latestVersion = parsed.version.trim();
           }
-          if (!downloadUrl && typeof parsed.platforms?.android?.url === 'string' && parsed.platforms.android.url.trim()) {
-            downloadUrl = parsed.platforms.android.url.trim();
+          if (!downloadUrl && typeof android?.url === 'string' && android.url.trim()) {
+            downloadUrl = android.url.trim();
           }
-          if (!releaseNotes && typeof parsed.notes === 'string') {
-            releaseNotes = parsed.notes.trim();
+          if (!releaseNotes) {
+            if (typeof android?.releaseNotes === 'string' && android.releaseNotes.trim()) {
+              releaseNotes = android.releaseNotes.trim();
+            } else if (typeof parsed.notes === 'string' && parsed.notes.trim()) {
+              releaseNotes = parsed.notes.trim();
+            }
+          }
+          if (!envForceRaw) {
+            if (typeof android?.forceUpdate === 'boolean') {
+              forceUpdate = android.forceUpdate;
+            } else if (typeof parsed.forceUpdate === 'boolean') {
+              forceUpdate = parsed.forceUpdate;
+            }
           }
         } catch {
           // Ignore malformed releases.json and fall back to defaults

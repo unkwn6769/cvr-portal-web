@@ -27,7 +27,7 @@ mkdirSync(targetResDir, { recursive: true });
 cpSync(overridesResDir, targetResDir, { recursive: true, force: true });
 console.log('[overrides] Copied res/ assets into', targetResDir);
 
-// 2. Ensure androidx.swiperefreshlayout dependency and buildToolsVersion in android/app/build.gradle
+// 2. Patch app/build.gradle (swiperefreshlayout, buildToolsVersion, optional version overrides, env-gated release signing)
 const appGradlePath = join(targetAndroidDir, 'app/build.gradle');
 if (existsSync(appGradlePath)) {
   let gradle = readFileSync(appGradlePath, 'utf8');
@@ -43,6 +43,58 @@ if (existsSync(appGradlePath)) {
       "compileSdk rootProject.ext.compileSdkVersion\n    buildToolsVersion '35.0.0'"
     );
   }
+
+  // Optional CI version overrides (leave untouched when env vars are unset)
+  const rawVersionCode = process.env.APP_VERSION_CODE?.trim();
+  const rawVersionName = process.env.APP_VERSION_NAME?.trim();
+  if (rawVersionCode && rawVersionName) {
+    if (!/^[1-9]\d*$/.test(rawVersionCode)) {
+      console.error(`[overrides] Invalid APP_VERSION_CODE: "${rawVersionCode}" (must be a positive integer)`);
+      process.exit(1);
+    }
+    const safeVersionName = rawVersionName.replace(/["\\]/g, '');
+    if (!safeVersionName) {
+      console.error('[overrides] Invalid APP_VERSION_NAME: empty after sanitization');
+      process.exit(1);
+    }
+    gradle = gradle.replace(/(\bversionCode\s+)\d+/, `$1${rawVersionCode}`);
+    gradle = gradle.replace(/(\bversionName\s+)"[^"]*"/, `$1"${safeVersionName}"`);
+    console.log(`[overrides] Set versionCode=${rawVersionCode}, versionName="${safeVersionName}"`);
+  }
+
+  // Conditional env-driven release signing (never hardcodes credentials, keeps applicationId & minifyEnabled untouched)
+  const signingMarker = '// CVR: env-gated release signing';
+  if (!gradle.includes(signingMarker)) {
+    const signingBlock = `
+    ${signingMarker}
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            def ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            def kAlias = System.getenv("ANDROID_KEY_ALIAS")
+            def kPass = System.getenv("ANDROID_KEY_PASSWORD")
+            if (ksPath && ksPass && kAlias && kPass) {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
+            }
+        }
+    }
+    buildTypes {`;
+    if (gradle.includes('    buildTypes {')) {
+      gradle = gradle.replace('    buildTypes {', signingBlock);
+    }
+  }
+  const releaseSigningLine =
+    'if (System.getenv("ANDROID_KEYSTORE_PATH")) { signingConfig signingConfigs.release }';
+  if (!gradle.includes('signingConfig signingConfigs.release')) {
+    gradle = gradle.replace(
+      /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+      `$1\n            ${releaseSigningLine}`
+    );
+  }
+
   writeFileSync(appGradlePath, gradle, 'utf8');
   console.log('[overrides] Patched app/build.gradle');
 }
