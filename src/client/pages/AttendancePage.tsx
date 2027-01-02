@@ -242,7 +242,7 @@ export function AttendancePage() {
 
   // Combine known API days (month + currently selected day) for accurate override deltas
   const knownApiDays = useMemo(() => {
-    const map = new Map<string, (typeof dailyMonthQ.data extends infer T ? T extends { days: infer D } ? D extends Array<infer Item> ? Item : never : never : never)>();
+    const map = new Map<string, NonNullable<typeof dailyMonthQ.data>['days'][number]>();
     for (const d of dailyMonthQ.data?.days || []) map.set(d.date, d);
     for (const d of dailySelectedQ.data?.days || []) map.set(d.date, d);
     return Array.from(map.values());
@@ -514,20 +514,42 @@ export function AttendancePage() {
           ) : (
             <Card className="space-y-5">
               <AttendanceRing percent={overallPct} hasOverrides={hasOverrides} />
-              <div className="grid grid-cols-3 gap-3 text-center">
-                <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
-                  <p className="text-xl font-bold text-[#168B72] tabular-nums">{presentCount}</p>
-                  <p className="text-[11px] font-medium text-[#5B6475]">Present</p>
+              {totalCount === 0 && overallPct > 0 ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-3 text-center">
+                    <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
+                      <p className="text-xl font-bold text-[#168B72] tabular-nums">—</p>
+                      <p className="text-[11px] font-medium text-[#5B6475]">Present</p>
+                    </div>
+                    <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
+                      <p className="text-xl font-bold text-[#B42318] tabular-nums">—</p>
+                      <p className="text-[11px] font-medium text-[#5B6475]">Absent</p>
+                    </div>
+                    <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
+                      <p className="text-xl font-bold text-[#05245F] tabular-nums">—</p>
+                      <p className="text-[11px] font-medium text-[#5B6475]">Total</p>
+                    </div>
+                  </div>
+                  <p className="text-center text-[11px] text-[#5B6475]">
+                    Only overall percentage ({overallPct.toFixed(1)}%) was returned by the API without class counts.
+                  </p>
                 </div>
-                <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
-                  <p className="text-xl font-bold text-[#B42318] tabular-nums">{absentCount}</p>
-                  <p className="text-[11px] font-medium text-[#5B6475]">Absent</p>
+              ) : (
+                <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
+                    <p className="text-xl font-bold text-[#168B72] tabular-nums">{presentCount}</p>
+                    <p className="text-[11px] font-medium text-[#5B6475]">Present</p>
+                  </div>
+                  <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
+                    <p className="text-xl font-bold text-[#B42318] tabular-nums">{absentCount}</p>
+                    <p className="text-[11px] font-medium text-[#5B6475]">Absent</p>
+                  </div>
+                  <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
+                    <p className="text-xl font-bold text-[#05245F] tabular-nums">{totalCount}</p>
+                    <p className="text-[11px] font-medium text-[#5B6475]">Total</p>
+                  </div>
                 </div>
-                <div className="rounded-2xl bg-[#F5F7FB] border border-[#E6EBF2] py-3">
-                  <p className="text-xl font-bold text-[#05245F] tabular-nums">{totalCount}</p>
-                  <p className="text-[11px] font-medium text-[#5B6475]">Total</p>
-                </div>
-              </div>
+              )}
             </Card>
           )}
 

@@ -2,8 +2,6 @@ import { z } from 'zod';
 import {
   AppVersionSchema,
   AssignmentsResponseSchema,
-  AttendanceDailySchema,
-  AttendanceSemesterSchema,
   BacklogsResponseSchema,
   CampusEventSchema,
   CircularSchema,
@@ -28,6 +26,11 @@ import {
   SsoLinkResponseSchema,
   StudentProfileSchema,
   WardSchema,
+  type AttendanceDaily,
+  type AttendanceDay,
+  type AttendanceSemester,
+  type AttendanceSlot,
+  type AttendanceSubject,
   type TimetableResponse,
   type TimetableSlot,
 } from '../../../shared/schemas';
@@ -193,6 +196,208 @@ export function normalizeTimetablePayload(payload: unknown): TimetableResponse {
     ...(payload && typeof payload === 'object' ? { raw_keys: Object.keys(payload as object) } : {}),
     ...(!hasDaysArray && slots.length === 0 && payload ? { raw_fallback: payload } : {}),
   } as TimetableResponse;
+}
+
+function toNumberOrNull(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const cleaned = val.replace('%', '').trim();
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function normalizeAttendanceStatus(raw: unknown): AttendanceSlot['status'] {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (!s || s === 'not_recorded' || s === 'not recorded' || s === 'unmarked' || s === 'null') {
+    return null;
+  }
+  if (s === 'present' || s === 'p' || s === 'attended') return 'present';
+  if (s === 'absent' || s === 'a' || s === 'missed') return 'absent';
+  if (s === 'od' || s === 'on duty' || s === 'on_duty') return 'od';
+  if (s === 'leave' || s === 'l') return 'leave';
+  if (s === 'holiday' || s === 'h') return 'holiday';
+  return null;
+}
+
+export function normalizeAttendanceSemesterPayload(payload: unknown): AttendanceSemester {
+  const root =
+    payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+  const data =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root.attendance && typeof root.attendance === 'object' && !Array.isArray(root.attendance)
+        ? (root.attendance as Record<string, unknown>)
+        : root;
+
+  const rawCourses =
+    Array.isArray(data.by_course)
+      ? data.by_course
+      : Array.isArray(data.subjects)
+        ? data.subjects
+        : Array.isArray(data.courses)
+          ? data.courses
+          : Array.isArray(root.by_course)
+            ? root.by_course
+            : [];
+
+  const subjects: AttendanceSubject[] = rawCourses
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((c) => {
+      const attended = toNumberOrNull(c.present ?? c.attended ?? c.present_count) ?? 0;
+      const total = toNumberOrNull(c.total ?? c.total_classes ?? c.conducted) ?? 0;
+      const rawPct = toNumberOrNull(c.percentage ?? c.pct);
+      const percentage =
+        rawPct !== null ? rawPct : total > 0 ? Number(((attended / total) * 100).toFixed(2)) : 0;
+      return {
+        ...c,
+        course_code: String(c.course_code ?? c.subject_code ?? c.code ?? '').trim(),
+        course_name: String(c.course_name ?? c.subject_name ?? c.subject ?? c.name ?? '').trim(),
+        attended,
+        present: attended,
+        total,
+        percentage,
+        ...(typeof (c.course_type ?? c.type) === 'string'
+          ? { type: String(c.course_type ?? c.type) }
+          : {}),
+      };
+    });
+
+  const sumAttended = subjects.reduce((acc, s) => acc + s.attended, 0);
+  const sumTotal = subjects.reduce((acc, s) => acc + s.total, 0);
+
+  const summary =
+    data.summary && typeof data.summary === 'object'
+      ? (data.summary as Record<string, unknown>)
+      : data;
+
+  const overallAttended =
+    toNumberOrNull(summary.overall_attended ?? summary.present ?? summary.attended) ??
+    (sumTotal > 0 ? sumAttended : 0);
+  const overallTotal =
+    toNumberOrNull(summary.overall_total ?? summary.total ?? summary.total_classes) ??
+    (sumTotal > 0 ? sumTotal : 0);
+  const overallPctRaw = toNumberOrNull(
+    summary.overall_percentage ?? summary.percentage ?? root.overall_percentage
+  );
+  const overallPercentage =
+    overallPctRaw !== null
+      ? overallPctRaw
+      : overallTotal > 0
+        ? Number(((overallAttended / overallTotal) * 100).toFixed(2))
+        : undefined;
+
+  return {
+    ...data,
+    overall_attended: overallAttended,
+    overall_total: overallTotal,
+    ...(overallPercentage !== undefined ? { overall_percentage: overallPercentage } : {}),
+    by_course: subjects,
+    subjects,
+  };
+}
+
+function normalizeAttendanceSlot(raw: unknown): AttendanceSlot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const periodStr = normalizePeriod(o.period ?? o.period_no ?? o.slot ?? o.slot_no);
+  const startTime = formatTimeHHMM(o.start_time);
+  const endTime = formatTimeHHMM(o.end_time);
+  const faculty = String(
+    o.given_by ?? o.timetable_faculty ?? o.faculty ?? o.faculty_name ?? ''
+  ).trim();
+  const unit = o.unit_covered ?? o.unit ?? null;
+  const topic = o.topic_covered ?? o.topic ?? null;
+  const rawState = typeof o.state === 'string' ? o.state : null;
+  const normalizedStatus = normalizeAttendanceStatus(o.status ?? rawState);
+
+  return {
+    ...o,
+    period: periodStr,
+    ...(o.period_no !== undefined ? { period_no: o.period_no as string | number } : {}),
+    ...(startTime ? { start_time: startTime } : {}),
+    ...(endTime ? { end_time: endTime } : {}),
+    course_code: String(o.course_code ?? o.subject_code ?? o.code ?? '').trim(),
+    course_name: String(o.course_name ?? o.subject_name ?? o.subject ?? '').trim(),
+    ...(faculty ? { faculty } : {}),
+    status: normalizedStatus,
+    state: rawState,
+    via_leave: Boolean(o.via_leave),
+    ...(unit ? { unit: String(unit), unit_covered: String(unit) } : {}),
+    ...(topic ? { topic: String(topic), topic_covered: String(topic) } : {}),
+  };
+}
+
+function normalizeAttendanceDay(raw: unknown): AttendanceDay | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, unknown>;
+  const date = typeof d.date === 'string' ? d.date.slice(0, 10) : '';
+  if (!date) return null;
+
+  // Single-day response may have empty `periods: []` and populated `slots: [...]`,
+  // while multi-day range response has populated `periods: [...]`.
+  const rawSlots = Array.isArray(d.slots) && d.slots.length > 0
+    ? d.slots
+    : Array.isArray(d.periods) && d.periods.length > 0
+      ? d.periods
+      : [];
+
+  const slots = rawSlots
+    .map(normalizeAttendanceSlot)
+    .filter((s): s is AttendanceSlot => Boolean(s));
+
+  return {
+    ...d,
+    date,
+    slots,
+    periods: slots,
+  };
+}
+
+export function normalizeAttendanceDailyPayload(
+  payload: unknown,
+  from?: string,
+  to?: string
+): AttendanceDaily {
+  const days: AttendanceDay[] = [];
+
+  if (Array.isArray(payload)) {
+    // Multi-day HAR shape: [{ date, periods: [...] }, ...]
+    for (const item of payload) {
+      const day = normalizeAttendanceDay(item);
+      if (day) days.push(day);
+    }
+  } else if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    if (typeof obj.date === 'string' && (Array.isArray(obj.slots) || Array.isArray(obj.periods))) {
+      // Single-day HAR shape: { date, periods: [], slots: [...] }
+      const day = normalizeAttendanceDay(obj);
+      if (day) days.push(day);
+    } else {
+      const list = Array.isArray(obj.days)
+        ? obj.days
+        : Array.isArray(obj.records)
+          ? obj.records
+          : Array.isArray(obj.dates)
+            ? obj.dates
+            : Array.isArray(obj.data)
+              ? obj.data
+              : [];
+      for (const item of list) {
+        const day = normalizeAttendanceDay(item);
+        if (day) days.push(day);
+      }
+    }
+  }
+
+  return {
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    days,
+  };
 }
 
 function unwrapArray(payload: unknown, keys: string[]): unknown[] {
@@ -431,13 +636,21 @@ export const liveRepository: PortalRepository = {
     return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/attendance/overview`, '/api/v1/students/:roll/attendance/overview');
   },
 
-  getAttendanceSemester(roll) {
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/attendance?range=semester`, '/api/v1/students/:roll/attendance?range=semester', AttendanceSemesterSchema);
+  async getAttendanceSemester(roll) {
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/attendance?range=semester`,
+      '/api/v1/students/:roll/attendance?range=semester'
+    );
+    return normalizeAttendanceSemesterPayload(raw);
   },
 
-  getAttendanceDaily(roll, from, to) {
+  async getAttendanceDaily(roll, from, to) {
     const qs = new URLSearchParams({ range: 'daily', from, to }).toString();
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/attendance?${qs}`, '/api/v1/students/:roll/attendance?range=daily', AttendanceDailySchema);
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/attendance?${qs}`,
+      '/api/v1/students/:roll/attendance?range=daily'
+    );
+    return normalizeAttendanceDailyPayload(raw, from, to);
   },
 
   getAttendanceCourse(roll, courseCode) {

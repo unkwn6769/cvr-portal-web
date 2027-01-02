@@ -123,9 +123,11 @@ export const AttendanceSubjectSchema = z.object({
   course_name: z.string().optional().default(''),
   subject_name: z.string().optional(),
   attended: z.number().nonnegative().default(0),
+  present: z.number().nonnegative().optional(),
   total: z.number().nonnegative().default(0),
   percentage: z.number().optional(),
   type: z.string().optional(),
+  course_type: z.string().optional(),
 }).passthrough();
 export type AttendanceSubject = z.infer<typeof AttendanceSubjectSchema>;
 
@@ -134,6 +136,7 @@ export const AttendanceSemesterSchema = z.object({
   overall_total: z.number().nonnegative().optional().default(0),
   overall_percentage: z.number().optional(),
   as_of: z.string().optional(),
+  by_course: z.array(AttendanceSubjectSchema).optional(),
   subjects: z.array(AttendanceSubjectSchema).optional().default([]),
 }).passthrough();
 export type AttendanceSemester = z.infer<typeof AttendanceSemesterSchema>;
@@ -145,9 +148,14 @@ export const AttendanceSlotSchema = z.object({
   end_time: z.string().optional(),
   course_code: z.string().optional().default(''),
   course_name: z.string().optional().default(''),
+  course_type: z.string().optional(),
   faculty: z.string().optional(),
+  timetable_faculty: z.string().nullable().optional(),
+  given_by: z.string().nullable().optional(),
+  unit_covered: z.string().nullable().optional(),
+  topic_covered: z.string().nullable().optional(),
   status: z.enum(['present', 'absent', 'od', 'leave', 'holiday']).nullable().optional(),
-  state: z.string().optional(),
+  state: z.string().nullable().optional(),
   via_leave: z.boolean().optional().default(false),
 }).passthrough();
 export type AttendanceSlot = z.infer<typeof AttendanceSlotSchema>;
@@ -155,6 +163,7 @@ export type AttendanceSlot = z.infer<typeof AttendanceSlotSchema>;
 export const AttendanceDaySchema = z.object({
   date: z.string(),
   slots: z.array(AttendanceSlotSchema).optional().default([]),
+  periods: z.array(AttendanceSlotSchema).optional(),
 }).passthrough();
 export type AttendanceDay = z.infer<typeof AttendanceDaySchema>;
 
