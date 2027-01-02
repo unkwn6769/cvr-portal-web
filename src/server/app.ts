@@ -51,7 +51,7 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     baseUri: ["'self'"],
     frameAncestors: ["'none'"],
     formAction: ["'self'"],
-    frameSrc: ["'self'", 'about:'],
+    frameSrc: ["'self'", 'about:', 'blob:'],
   };
 
   const defaultSecurityHeaders = secureHeaders({

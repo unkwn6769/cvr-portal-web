@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { fetchValidatedPdfBlob, triggerBlobDownload, safePdfFilename } from '../lib/pdfDownload';
 import { Card } from './ui';
 
 interface PdfErrorState {
@@ -30,50 +31,20 @@ export function PdfPreviewModal({
       setLoading(true);
       setError(null);
       setBlobUrl(null);
-      try {
-        const res = await fetch(url, {
-          credentials: 'same-origin',
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        const contentType = (res.headers.get('content-type') || '').toLowerCase();
-
-        if (!res.ok || contentType.includes('application/json') || !contentType.includes('pdf')) {
-          let code = `HTTP_${res.status}`;
-          let message = 'The requested PDF could not be loaded.';
-          if (contentType.includes('application/json')) {
-            try {
-              const json = (await res.json()) as { code?: string; message?: string; detail?: string };
-              if (json.code) code = json.code;
-              if (json.message) message = json.message;
-              else if (json.detail) message = json.detail;
-            } catch {
-              // ignore JSON parse failure
-            }
-          }
-          if (active) {
-            setError({ code, message });
-            setLoading(false);
-          }
-          return;
-        }
-
-        const blob = await res.blob();
-        createdUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
-        if (active) {
-          setBlobUrl(createdUrl);
-          setLoading(false);
-        }
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
-        if (active) {
-          setError({
-            code: 'NETWORK_ERROR',
-            message: 'Unable to fetch the PDF preview. Please retry or open in a new tab.',
-          });
-          setLoading(false);
-        }
+      const result = await fetchValidatedPdfBlob(url, controller.signal);
+      if (!active) {
+        if (result.ok) URL.revokeObjectURL(result.blobUrl);
+        return;
       }
+      if (!result.ok) {
+        if (result.code === 'ABORTED') return;
+        setError({ code: result.code, message: result.message });
+        setLoading(false);
+        return;
+      }
+      createdUrl = result.blobUrl;
+      setBlobUrl(createdUrl);
+      setLoading(false);
     }
 
     void loadPdf();
@@ -108,24 +79,27 @@ export function PdfPreviewModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-[#DCE8FA] bg-[#E8EEF9] px-3 py-1.5 text-xs font-semibold text-[#05245F] hover:bg-[#DCE8FA]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Open in new tab
-            </a>
             {blobUrl && (
               <a
                 href={blobUrl}
-                download={`${title.replace(/[^A-Za-z0-9._-]+/g, '_') || 'document'}.pdf`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-[#DCE8FA] bg-[#E8EEF9] px-3 py-1.5 text-xs font-semibold text-[#05245F] hover:bg-[#DCE8FA]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open in new tab
+              </a>
+            )}
+            {blobUrl && (
+              <button
+                type="button"
+                onClick={() => triggerBlobDownload(blobUrl, title)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C] cursor-pointer"
+                aria-label={`Download ${safePdfFilename(title)}`}
               >
                 <Download className="h-3.5 w-3.5" />
                 Download
-              </a>
+              </button>
             )}
             <button
               type="button"
@@ -164,28 +138,19 @@ export function PdfPreviewModal({
                   <RefreshCw className="h-3.5 w-3.5" />
                   Retry
                 </button>
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE8FA] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#05245F] hover:bg-[#E8EEF9]"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open in new tab
-                </a>
               </div>
             </div>
-          ) : (
+          ) : blobUrl ? (
             <>
               <iframe
-                src={blobUrl || undefined}
+                src={blobUrl}
                 title={title}
                 className="w-full flex-1 rounded-2xl border border-[#E6EBF2] bg-white"
               />
               <p className="text-[11px] text-center text-[#5B6475] dark:text-slate-400">
                 PDF preview not displaying on your browser?{' '}
                 <a
-                  href={url}
+                  href={blobUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-semibold text-[#0A4AA8] underline hover:text-[#05245F]"
@@ -194,7 +159,7 @@ export function PdfPreviewModal({
                 </a>
               </p>
             </>
-          )}
+          ) : null}
         </div>
       </Card>
     </div>

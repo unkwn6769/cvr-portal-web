@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, BookOpen, Download, Eye, FileText, Search, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { downloadValidatedPdf } from '../lib/pdfDownload';
 import {
   buildCourseFileProxyUrl,
   buildRegulationFileProxyUrl,
@@ -23,42 +24,11 @@ export function ResourcesPage() {
   const handleDownload = async (url: string, title: string) => {
     setDownloadError(null);
     setDownloadingUrl(url);
-    try {
-      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (!res.ok || contentType.includes('application/json') || !contentType.includes('pdf')) {
-        let code = `HTTP_${res.status}`;
-        let message = 'Requested file could not be downloaded.';
-        if (contentType.includes('application/json')) {
-          try {
-            const json = (await res.json()) as { code?: string; message?: string; detail?: string };
-            if (json.code) code = json.code;
-            if (json.message) message = json.message;
-            else if (json.detail) message = json.detail;
-          } catch {
-            // ignore
-          }
-        }
-        setDownloadError({ code, message });
-        return;
-      }
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = `${title.replace(/[^A-Za-z0-9._-]+/g, '_') || 'document'}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
-    } catch {
-      setDownloadError({
-        code: 'NETWORK_ERROR',
-        message: 'Network error while downloading file. Please try again.',
-      });
-    } finally {
-      setDownloadingUrl(null);
+    const err = await downloadValidatedPdf(url, title);
+    if (err && err.code !== 'ABORTED') {
+      setDownloadError({ code: err.code, message: err.message });
     }
+    setDownloadingUrl(null);
   };
 
   const filesQ = useQuery({

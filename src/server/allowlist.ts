@@ -688,10 +688,22 @@ const ALLOWED_FILE_PATH_REGEXES: Array<{
     idPattern: /^[A-Za-z0-9_-]{1,128}$/,
   },
   {
+    regex: /^\/api\/v1\/students\/[A-Za-z0-9]{6,15}\/course-files\/file$/i,
+    allowedQueryKeys: ['id'],
+    pdfOnly: true,
+    idPattern: /^[A-Za-z0-9_-]{1,128}$/,
+  },
+  {
     regex: /^\/api\/v1\/regulations\/file$/i,
     allowedQueryKeys: ['id'],
     pdfOnly: true,
     // Confirmed HAR format: e.g. "R25/BTech.pdf" (relative PDF path, no traversal or leading slash)
+    idPattern: /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)*\.pdf$/i,
+  },
+  {
+    regex: /^\/api\/v1\/students\/[A-Za-z0-9]{6,15}\/regulations\/file$/i,
+    allowedQueryKeys: ['id'],
+    pdfOnly: true,
     idPattern: /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)*\.pdf$/i,
   },
   { regex: /^\/api\/v1\/remedial\/files\/[A-Za-z0-9._-]+$/i, allowedQueryKeys: [], pdfOnly: true },
