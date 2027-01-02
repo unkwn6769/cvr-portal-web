@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   CartesianGrid,
@@ -23,6 +23,29 @@ interface MidRow {
   status: string;
   assign: string;
   total: string;
+}
+
+function unwrapSemesters(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) return raw as Array<Record<string, unknown>>;
+  if (!raw || typeof raw !== 'object') return [];
+  const o = raw as Record<string, unknown>;
+  for (const k of ['semesters', 'results', 'data', 'items']) {
+    if (Array.isArray(o[k])) return o[k] as Array<Record<string, unknown>>;
+  }
+  return [];
+}
+
+function normalizeMidRow(raw: unknown): MidRow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const code = String(o.code ?? o.course_code ?? o.subject_code ?? '').trim();
+  const name = String(o.name ?? o.course_name ?? o.subject_name ?? o.subject ?? code).trim();
+  const mid = String(o.mid ?? o.mid_marks ?? o.marks ?? o.internal_marks ?? '—');
+  const assign = String(o.assign ?? o.assignment ?? o.assignment_marks ?? '—');
+  const total = String(o.total ?? o.total_marks ?? mid);
+  const status = String(o.status ?? 'Published');
+  if (!code && !name) return null;
+  return { code: code || '—', name: name || code, mid, assign, total, status };
 }
 
 export function ResultsPage() {
@@ -57,18 +80,50 @@ export function ResultsPage() {
     enabled: Boolean(activeRoll),
   });
 
-  const semesters = semesterQ.data?.semesters || [];
+  const semesters = useMemo(() => {
+    const direct = semesterQ.data?.semesters;
+    if (Array.isArray(direct) && direct.length > 0) return direct;
+    const unwrapped = unwrapSemesters(semesterQ.data);
+    return unwrapped.map((u, idx) => ({
+      sem_no: (u.sem_no ?? u.semester ?? idx + 1) as string | number,
+      label: typeof u.label === 'string' ? u.label : `Semester ${u.sem_no ?? u.semester ?? idx + 1}`,
+      sgpa: typeof u.sgpa === 'number' ? u.sgpa : null,
+      cgpa: typeof u.cgpa === 'number' ? u.cgpa : null,
+      withheld: Boolean(u.withheld),
+      courses: Array.isArray(u.courses)
+        ? u.courses
+        : Array.isArray(u.subjects)
+          ? u.subjects
+          : [],
+    }));
+  }, [semesterQ.data]);
+
   const activeSem = semesters[semIdx] || semesters[0];
   const isSem404 = semesterQ.error instanceof ApiClientError && semesterQ.error.status === 404;
 
-  const midObj = midQ.data && typeof midQ.data === 'object' ? (midQ.data as Record<string, unknown>) : {};
-  const midSemesters = Array.isArray(midObj.semesters) ? (midObj.semesters as Array<Record<string, unknown>>) : [];
-  const midRows: MidRow[] = (() => {
-    const first = midSemesters[0];
-    if (!first) return [];
-    const list = subTab === 'mid1' ? first.mid1 : first.mid2;
-    return Array.isArray(list) ? (list as MidRow[]) : [];
-  })();
+  const midRows: MidRow[] = useMemo(() => {
+    const raw = midQ.data;
+    if (!raw) return [];
+    const sems = unwrapSemesters(raw);
+    const first = sems[0];
+    if (first) {
+      const list = subTab === 'mid1' ? (first.mid1 ?? first.subjects) : (first.mid2 ?? first.subjects);
+      if (Array.isArray(list)) {
+        return list.map(normalizeMidRow).filter((r): r is MidRow => r !== null);
+      }
+    }
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+      const o = raw as Record<string, unknown>;
+      const directList = o[subTab] ?? o.subjects ?? o.items ?? o.data ?? o.results;
+      if (Array.isArray(directList)) {
+        return directList.map(normalizeMidRow).filter((r): r is MidRow => r !== null);
+      }
+    }
+    if (Array.isArray(raw)) {
+      return raw.map(normalizeMidRow).filter((r): r is MidRow => r !== null);
+    }
+    return [];
+  }, [midQ.data, subTab]);
 
   const chartData = [...semesters]
     .reverse()
@@ -120,9 +175,14 @@ export function ResultsPage() {
               {midQ.isLoading ? (
                 <div className="p-4"><Skeleton className="h-48" /></div>
               ) : midQ.error ? (
-                <div className="p-4"><ErrorBanner error={midQ.error} /></div>
+                <div className="p-4"><ErrorBanner error={midQ.error} onRetry={() => midQ.refetch()} /></div>
               ) : midRows.length === 0 ? (
-                <div className="p-5"><EmptyState title={`No ${subTab === 'mid1' ? 'Mid 1' : 'Mid 2'} marks published yet`} /></div>
+                <div className="p-5">
+                  <EmptyState
+                    title={`No ${subTab === 'mid1' ? 'Mid 1' : 'Mid 2'} marks published yet`}
+                    description={`Try checking ${subTab === 'mid1' ? 'Mid 2' : 'Mid 1'}, Semester End, or Diagnostics in Settings to inspect the upstream response shape.`}
+                  />
+                </div>
               ) : (
                 <>
                   <table className="w-full text-xs border-collapse">
@@ -175,7 +235,10 @@ export function ResultsPage() {
               ) : semesterQ.error ? (
                 <ErrorBanner error={semesterQ.error} onRetry={() => semesterQ.refetch()} />
               ) : !activeSem ? (
-                <EmptyState title="No semester end results available" />
+                <EmptyState
+                  title="No semester end results available"
+                  description="Check Mid 1, Mid 2, or Settings → Diagnostics for upstream response details."
+                />
               ) : (
                 <>
                   <div className="grid grid-cols-2 gap-3">
@@ -224,21 +287,24 @@ export function ResultsPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E3E8F0]">
-                        {activeSem.courses.map((c) => (
-                          <tr key={c.code}>
-                            <td className="px-4 py-3">
-                              <p className="font-bold">{c.name}</p>
-                              <p className="text-[11px] text-[#5B6475] tabular-nums">{c.code}</p>
-                            </td>
-                            <td className="px-2 py-3 text-right tabular-nums">{c.internal_marks ?? '—'}</td>
-                            <td className="px-2 py-3 text-right tabular-nums">{c.external_marks ?? '—'}</td>
-                            <td className="px-2 py-3 text-right font-bold tabular-nums">{c.total ?? '—'}</td>
-                            <td className="px-2 py-3 text-center">
-                              <Badge variant={c.grade === 'F' ? 'absent' : 'present'}>{c.grade || '—'}</Badge>
-                            </td>
-                            <td className="px-4 py-3 text-right tabular-nums">{c.credits}</td>
-                          </tr>
-                        ))}
+                        {(activeSem.courses || []).map((courseRaw, idx) => {
+                          const c = courseRaw as Record<string, unknown>;
+                          return (
+                            <tr key={String(c.code || idx)}>
+                              <td className="px-4 py-3">
+                                <p className="font-bold">{String(c.name ?? c.course_name ?? c.code ?? 'Course')}</p>
+                                <p className="text-[11px] text-[#5B6475] tabular-nums">{String(c.code ?? c.course_code ?? '')}</p>
+                              </td>
+                              <td className="px-2 py-3 text-right tabular-nums">{String(c.internal_marks ?? '—')}</td>
+                              <td className="px-2 py-3 text-right tabular-nums">{String(c.external_marks ?? '—')}</td>
+                              <td className="px-2 py-3 text-right font-bold tabular-nums">{String(c.total ?? '—')}</td>
+                              <td className="px-2 py-3 text-center">
+                                <Badge variant={c.grade === 'F' ? 'absent' : 'present'}>{String(c.grade || '—')}</Badge>
+                              </td>
+                              <td className="px-4 py-3 text-right tabular-nums">{String(c.credits ?? '—')}</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </Card>

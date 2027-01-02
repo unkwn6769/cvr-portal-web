@@ -4,7 +4,7 @@ import { Calculator, ChevronLeft, ChevronRight, Info, RefreshCw, X } from 'lucid
 import { useAuth } from '../context/AuthContext';
 import { calculateAttendanceBuffer, isSubstitutionSlot } from '../lib/attendance';
 import { formatDayHeading, getIstClock, getMonthRange } from '../lib/time';
-import { Badge, Card, EmptyState, ErrorBanner, SegmentedTabs, Skeleton, StatusNotice } from '../components/ui';
+import { Badge, Card, EmptyState, SegmentedTabs, Skeleton } from '../components/ui';
 
 type Tab = 'overview' | 'subjects';
 
@@ -93,22 +93,101 @@ export function AttendancePage() {
     enabled: Boolean(activeRoll),
   });
 
+  // Always show exact percentages unless the user explicitly toggles them off in Settings
   const pctFlagDisabled = featuresQ.data?.attendance_subjectwise_percentage === false;
-  const showRowPercent = !pctFlagDisabled || showPercentagesOverride;
+  const showRowPercent = showPercentagesOverride;
+
+  // Manual fallback aggregation directly from daily attendance slots
+  const manualTotals = useMemo(() => {
+    let present = 0;
+    let total = 0;
+    const bySubject = new Map<string, { course_code: string; course_name: string; attended: number; total: number }>();
+
+    for (const day of dailyMonthQ.data?.days || []) {
+      for (const s of day.slots || []) {
+        if (s.status !== 'present' && s.status !== 'absent' && s.status !== 'od') continue;
+        const isPresent = s.status === 'present' || s.status === 'od';
+        total += 1;
+        if (isPresent) present += 1;
+
+        const key = (s.course_code || s.course_name || 'UNKNOWN').trim();
+        const prev = bySubject.get(key) || {
+          course_code: s.course_code || key,
+          course_name: s.course_name || s.course_code || key,
+          attended: 0,
+          total: 0,
+        };
+        prev.total += 1;
+        if (isPresent) prev.attended += 1;
+        bySubject.set(key, prev);
+      }
+    }
+
+    return {
+      present,
+      total,
+      absent: Math.max(0, total - present),
+      subjects: Array.from(bySubject.values()),
+    };
+  }, [dailyMonthQ.data]);
+
+  const ovObj =
+    overviewQ.data && typeof overviewQ.data === 'object'
+      ? (overviewQ.data as Record<string, unknown>)
+      : {};
+  const ovPresent =
+    typeof ovObj.present === 'number'
+      ? ovObj.present
+      : typeof ovObj.attended === 'number'
+        ? ovObj.attended
+        : null;
+  const ovTotal =
+    typeof ovObj.total === 'number'
+      ? ovObj.total
+      : typeof ovObj.total_classes === 'number'
+        ? ovObj.total_classes
+        : null;
+
+  const semPresent = semesterQ.data?.overall_attended ?? 0;
+  const semTotal = semesterQ.data?.overall_total ?? 0;
 
   const presentCount =
-    (overviewQ.data && typeof overviewQ.data === 'object' && typeof (overviewQ.data as Record<string, unknown>).present === 'number'
-      ? ((overviewQ.data as Record<string, unknown>).present as number)
-      : semesterQ.data?.overall_attended) ?? 0;
+    ovPresent !== null && (ovTotal ?? 0) > 0
+      ? ovPresent
+      : semTotal > 0
+        ? semPresent
+        : manualTotals.present;
   const totalCount =
-    (overviewQ.data && typeof overviewQ.data === 'object' && typeof (overviewQ.data as Record<string, unknown>).total === 'number'
-      ? ((overviewQ.data as Record<string, unknown>).total as number)
-      : semesterQ.data?.overall_total) ?? 0;
+    ovTotal !== null && ovTotal > 0
+      ? ovTotal
+      : semTotal > 0
+        ? semTotal
+        : manualTotals.total;
   const absentCount =
-    (overviewQ.data && typeof overviewQ.data === 'object' && typeof (overviewQ.data as Record<string, unknown>).absent === 'number'
-      ? ((overviewQ.data as Record<string, unknown>).absent as number)
-      : Math.max(0, totalCount - presentCount));
-  const overallPct = totalCount > 0 ? (presentCount / totalCount) * 100 : 0;
+    typeof ovObj.absent === 'number' && ovTotal !== null && ovTotal > 0
+      ? ovObj.absent
+      : Math.max(0, totalCount - presentCount);
+
+  const overallPct =
+    totalCount > 0
+      ? (presentCount / totalCount) * 100
+      : typeof ovObj.percentage === 'number'
+        ? ovObj.percentage
+        : typeof semesterQ.data?.overall_percentage === 'number'
+          ? semesterQ.data.overall_percentage
+          : 0;
+
+  const usingManualFallback =
+    (ovTotal === null || ovTotal === 0) && semTotal === 0 && manualTotals.total > 0;
+
+  const subjectsList = useMemo(() => {
+    const apiSubjects = semesterQ.data?.subjects || [];
+    if (apiSubjects.length > 0) return apiSubjects;
+    return manualTotals.subjects.map((m) => ({
+      ...m,
+      percentage: m.total > 0 ? (m.attended / m.total) * 100 : 0,
+    }));
+  }, [semesterQ.data?.subjects, manualTotals.subjects]);
 
   const shiftDate = (delta: number) => {
     const d = new Date(`${selectedDate}T12:00:00Z`);
@@ -154,16 +233,22 @@ export function AttendancePage() {
         onChange={setTab}
       />
 
-      <div className="flex items-center gap-2.5 rounded-2xl bg-[#E8EEF9] px-4 py-3 text-xs sm:text-sm text-[#05245F]">
-        <Info className="h-4.5 w-4.5 shrink-0 text-[#0A4AA8]" />
-        <span className="font-medium">Attendance is available until the 12th week of the semester.</span>
+      {/* Non-blocking compact policy / availability info strip */}
+      <div className="flex items-center gap-2.5 rounded-2xl bg-[#E8EEF9] px-4 py-2.5 text-xs text-[#05245F]">
+        <Info className="h-4 w-4 shrink-0 text-[#0A4AA8]" />
+        <span className="font-medium">
+          Attendance is available until the 12th week of the semester.
+          {usingManualFallback
+            ? ' Totals below are calculated directly from daily records.'
+            : pctFlagDisabled
+              ? ' Showing computed percentages from available attendance records.'
+              : ''}
+        </span>
       </div>
 
       {tab === 'overview' && (
         <div className="space-y-4">
-          {overviewQ.isError ? (
-            <ErrorBanner error={overviewQ.error} />
-          ) : semesterQ.isLoading ? (
+          {semesterQ.isLoading && overviewQ.isLoading && dailyMonthQ.isLoading ? (
             <Skeleton className="h-56" />
           ) : (
             <Card className="space-y-5">
@@ -380,37 +465,46 @@ export function AttendancePage() {
 
       {tab === 'subjects' && (
         <div className="space-y-3">
-          {pctFlagDisabled && (
-            <StatusNotice tone="info" title="Percentages hidden per policy">
-              You can override this display preference in Settings.
-            </StatusNotice>
+          {subjectsList.length === 0 ? (
+            <EmptyState
+              title="No subject-wise attendance yet"
+              description="Once classes are marked for this month or semester, subject counts and percentages will appear here automatically."
+            />
+          ) : (
+            subjectsList.map((sub, i) => {
+              const pct =
+                sub.percentage !== undefined && sub.percentage !== null
+                  ? sub.percentage
+                  : sub.total > 0
+                    ? (sub.attended / sub.total) * 100
+                    : 0;
+              return (
+                <button
+                  key={`${sub.course_code}-${i}`}
+                  type="button"
+                  onClick={() => setSubjectDrawer({ code: sub.course_code, name: sub.course_name })}
+                  className="w-full cvr-card px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:border-[#05245F]/30 transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#111827] dark:text-white truncate">
+                      {sub.course_name || sub.course_code}
+                    </p>
+                    <p className="text-xs text-[#5B6475] tabular-nums">
+                      {sub.course_code} · {sub.attended}/{sub.total} classes
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {showRowPercent && (
+                      <Badge variant={pct >= 75 ? 'present' : pct >= 65 ? 'gold' : 'absent'}>
+                        {pct.toFixed(1)}%
+                      </Badge>
+                    )}
+                    <ChevronRight className="h-4 w-4 text-[#8A94A6]" />
+                  </div>
+                </button>
+              );
+            })
           )}
-          {(semesterQ.data?.subjects || []).map((sub, i) => {
-            const pct = sub.percentage ?? (sub.total > 0 ? (sub.attended / sub.total) * 100 : 0);
-            return (
-              <button
-                key={`${sub.course_code}-${i}`}
-                type="button"
-                onClick={() => setSubjectDrawer({ code: sub.course_code, name: sub.course_name })}
-                className="w-full cvr-card px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:border-[#05245F]/30 transition-colors cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#111827] dark:text-white truncate">
-                    {sub.course_name}
-                  </p>
-                  <p className="text-xs text-[#5B6475] tabular-nums">{sub.course_code}</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {showRowPercent && (
-                    <Badge variant={pct >= 75 ? 'present' : pct >= 65 ? 'gold' : 'absent'}>
-                      {pct.toFixed(1)}%
-                    </Badge>
-                  )}
-                  <ChevronRight className="h-4 w-4 text-[#8A94A6]" />
-                </div>
-              </button>
-            );
-          })}
         </div>
       )}
 
@@ -431,7 +525,7 @@ export function AttendancePage() {
               </button>
             </div>
             {(() => {
-              const s = (semesterQ.data?.subjects || []).find((x) => x.course_code === subjectDrawer.code);
+              const s = subjectsList.find((x) => x.course_code === subjectDrawer.code);
               if (!s) return <EmptyState title="No details available" />;
               const calc = calculateAttendanceBuffer(s.attended, s.total, 75);
               return (

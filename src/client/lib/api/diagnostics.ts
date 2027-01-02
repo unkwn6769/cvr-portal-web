@@ -5,6 +5,7 @@ export interface DiagnosticEntry {
   endpointTemplate: string;
   status: number;
   latencyMs: number;
+  topLevelKeys?: string[];
 }
 
 const MAX_ENTRIES = 60;

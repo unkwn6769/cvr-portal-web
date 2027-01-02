@@ -1,16 +1,42 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Calendar, CheckCircle2, MapPin, Search } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  MapPin,
+  Search,
+  X,
+} from 'lucide-react';
+import type { CampusEvent } from '../../shared/schemas';
 import { useAuth } from '../context/AuthContext';
 import { formatShortDate } from '../lib/time';
 import { safeProxyFileUrl } from '../lib/utils';
 import { Badge, Card, EmptyState, ErrorBanner, PageHeader, Skeleton } from '../components/ui';
+
+function safeExternalUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export function EventsPage() {
   const { repo, activeRoll } = useAuth();
   const [query, setQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [modeFilter, setModeFilter] = useState('ALL');
+  const [selectedEvent, setSelectedEvent] = useState<CampusEvent | null>(null);
 
   const eventsQ = useQuery({
     queryKey: ['events'],
@@ -22,6 +48,15 @@ export function EventsPage() {
     queryFn: () => repo.getRegisteredEvents(activeRoll),
     enabled: Boolean(activeRoll),
   });
+
+  useEffect(() => {
+    if (!selectedEvent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedEvent(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedEvent]);
 
   const registeredSet = useMemo(
     () => new Set((registeredQ.data || []).map((id) => String(id))),
@@ -63,6 +98,20 @@ export function EventsPage() {
     });
   }, [eventsQ.data, query, deptFilter, modeFilter]);
 
+  const selectedIsRegistered = selectedEvent
+    ? registeredSet.has(String(selectedEvent.id))
+    : false;
+  const selectedIsDuplicate = selectedEvent
+    ? (titleCounts.get(selectedEvent.title.trim().toLowerCase()) || 0) > 1
+    : false;
+  const selectedInvertedWindow = selectedEvent
+    ? Boolean(selectedEvent.registration_start && selectedEvent.registration_end) &&
+      Date.parse(selectedEvent.registration_start!) >
+        Date.parse(selectedEvent.registration_end!)
+    : false;
+  const selectedBanner = selectedEvent ? safeProxyFileUrl(selectedEvent.banner_url) : null;
+  const selectedRegUrl = selectedEvent ? safeExternalUrl(selectedEvent.registration_url) : null;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -87,7 +136,9 @@ export function EventsPage() {
           className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-medium"
         >
           {departments.map((d) => (
-            <option key={d} value={d}>{d === 'ALL' ? 'All Departments' : d}</option>
+            <option key={d} value={d}>
+              {d === 'ALL' ? 'All Departments' : d}
+            </option>
           ))}
         </select>
         <select
@@ -96,7 +147,9 @@ export function EventsPage() {
           className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-medium"
         >
           {modes.map((m) => (
-            <option key={m} value={m}>{m === 'ALL' ? 'All Modes' : m}</option>
+            <option key={m} value={m}>
+              {m === 'ALL' ? 'All Modes' : m}
+            </option>
           ))}
         </select>
       </Card>
@@ -116,9 +169,22 @@ export function EventsPage() {
               Boolean(ev.registration_start && ev.registration_end) &&
               Date.parse(ev.registration_start!) > Date.parse(ev.registration_end!);
             const safeBanner = safeProxyFileUrl(ev.banner_url);
+            const regUrl = safeExternalUrl(ev.registration_url);
 
             return (
-              <Card key={String(ev.id)} className="flex flex-col gap-3 p-0 overflow-hidden">
+              <div
+                key={String(ev.id)}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedEvent(ev)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedEvent(ev);
+                  }
+                }}
+                className="flex flex-col gap-3 p-0 overflow-hidden rounded-2xl border border-[#E6EBF2] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm cursor-pointer text-left transition-shadow hover:shadow-md focus:outline-none focus:ring-2 focus:ring-[#0A4AA8]"
+              >
                 {safeBanner ? (
                   <img
                     src={safeBanner}
@@ -154,28 +220,198 @@ export function EventsPage() {
                     )}
                   </div>
 
-                  <h3 className="font-bold text-base">{ev.title}</h3>
+                  <h3 className="font-bold text-base text-[#05245F] dark:text-white">
+                    {ev.title}
+                  </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 flex-1">
                     {ev.description}
                   </p>
 
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-xs text-slate-600 dark:text-slate-300">
-                    <p className="inline-flex items-center gap-1.5">
-                      <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                      {formatShortDate(ev.start_date)}
-                      {ev.end_date && ` – ${formatShortDate(ev.end_date)}`}
-                    </p>
-                    {ev.venue && (
-                      <p className="flex items-center gap-1.5">
-                        <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                        {ev.venue}
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-end justify-between gap-3">
+                    <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300 min-w-0">
+                      <p className="inline-flex items-center gap-1.5">
+                        <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                        <span>
+                          {formatShortDate(ev.start_date)}
+                          {ev.end_date && ` – ${formatShortDate(ev.end_date)}`}
+                        </span>
                       </p>
+                      {ev.venue && (
+                        <p className="flex items-center gap-1.5 truncate">
+                          <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span className="truncate">{ev.venue}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    {regUrl && (
+                      <a
+                        href={regUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#05245F] hover:bg-[#0B2A5C] px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+                      >
+                        Register
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
                     )}
                   </div>
                 </div>
-              </Card>
+              </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Event Detail Modal */}
+      {selectedEvent && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
+          onClick={() => setSelectedEvent(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="event-detail-title"
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E6EBF2] dark:border-slate-800 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {selectedBanner ? (
+              <div className="relative">
+                <img
+                  src={selectedBanner}
+                  alt={selectedEvent.title}
+                  className="h-56 w-full object-cover bg-slate-100 dark:bg-slate-800"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedEvent(null)}
+                  aria-label="Close event details"
+                  className="absolute top-3 right-3 rounded-full bg-slate-900/70 hover:bg-slate-900 p-1.5 text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between px-6 pt-5 pb-3 border-b border-[#E3E8F0] dark:border-slate-800">
+                <Badge variant="neutral">{selectedEvent.department || 'Campus'}</Badge>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEvent(null)}
+                  aria-label="Close event details"
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            <div className="p-6 space-y-5">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedEvent.department && (
+                    <Badge variant="neutral">{selectedEvent.department}</Badge>
+                  )}
+                  {selectedEvent.mode && <Badge variant="info">{selectedEvent.mode}</Badge>}
+                  {selectedIsRegistered ? (
+                    <Badge variant="success">
+                      <CheckCircle2 className="h-3 w-3" /> Registered
+                    </Badge>
+                  ) : (
+                    <Badge variant="neutral">Not registered</Badge>
+                  )}
+                  {selectedIsDuplicate && (
+                    <Badge variant="warning">
+                      <AlertTriangle className="h-3 w-3" /> Duplicate title
+                    </Badge>
+                  )}
+                  {selectedInvertedWindow && (
+                    <Badge variant="danger">
+                      <AlertTriangle className="h-3 w-3" /> Registration window inverted
+                    </Badge>
+                  )}
+                </div>
+
+                <h2
+                  id="event-detail-title"
+                  className="text-xl font-bold text-[#05245F] dark:text-white"
+                >
+                  {selectedEvent.title}
+                </h2>
+              </div>
+
+              {selectedEvent.description && (
+                <p className="text-sm text-[#1F2A44] dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                  {selectedEvent.description}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs rounded-2xl border border-[#E6EBF2] dark:border-slate-800 bg-[#F5F7FB]/70 dark:bg-slate-800/50 p-4">
+                <div className="space-y-1">
+                  <p className="text-[#5B6475] font-medium inline-flex items-center gap-1.5">
+                    <Calendar className="h-3.5 w-3.5" /> Event Dates
+                  </p>
+                  <p className="font-semibold text-[#111827] dark:text-white">
+                    {formatShortDate(selectedEvent.start_date)}
+                    {selectedEvent.end_date && ` – ${formatShortDate(selectedEvent.end_date)}`}
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="text-[#5B6475] font-medium inline-flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5" /> Venue
+                  </p>
+                  <p className="font-semibold text-[#111827] dark:text-white">
+                    {selectedEvent.venue || '—'}
+                  </p>
+                </div>
+
+                {(selectedEvent.registration_start || selectedEvent.registration_end) && (
+                  <div className="space-y-1 sm:col-span-2 pt-2 border-t border-[#E3E8F0] dark:border-slate-700">
+                    <p className="text-[#5B6475] font-medium inline-flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5" /> Registration Window
+                    </p>
+                    <p className="font-semibold text-[#111827] dark:text-white">
+                      {selectedEvent.registration_start
+                        ? formatShortDate(selectedEvent.registration_start)
+                        : '—'}{' '}
+                      –{' '}
+                      {selectedEvent.registration_end
+                        ? formatShortDate(selectedEvent.registration_end)
+                        : '—'}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E3E8F0] dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setSelectedEvent(null)}
+                  className="rounded-xl border border-[#E6EBF2] dark:border-slate-700 px-4 py-2 text-xs font-semibold text-[#1F2A44] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Close
+                </button>
+                {selectedRegUrl ? (
+                  <a
+                    href={selectedRegUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] hover:bg-[#0B2A5C] px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    Register
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ) : (
+                  <Badge variant="neutral">No registration link provided</Badge>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

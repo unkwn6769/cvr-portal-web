@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, GraduationCap, ShieldCheck, Smartphone, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -10,6 +10,12 @@ import { ErrorBanner } from '../components/ui';
 export function LoginPage() {
   const { repo, authenticated, demoEnabled, completeLogin, enterDemo } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const rawFrom = (location.state as { from?: string } | null)?.from;
+  const redirectTo =
+    typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//') && rawFrom !== '/login'
+      ? rawFrom
+      : '/';
 
   const [selectedRole, setSelectedRole] = useState<'parent' | 'student' | null>(null);
   const [rollNumber, setRollNumber] = useState('');
@@ -43,7 +49,7 @@ export function LoginPage() {
 
   // Redirect smoothly if already holding a valid live or demo session
   if (authenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={redirectTo} replace />;
   }
 
   const accountType = selectedRole || 'student';
@@ -107,7 +113,7 @@ export function LoginPage() {
         otp: cleanedOtp,
       });
       completeLogin(session);
-      navigate('/');
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(err);
     } finally {
@@ -146,7 +152,9 @@ export function LoginPage() {
         {/* Step 1: Stacked Parent / Student Cards */}
         {!selectedRole ? (
           <div className="space-y-3.5">
-            {channelsQuery.isError && <ErrorBanner error={channelsQuery.error} />}
+            {channelsQuery.isError && (
+              <ErrorBanner error={channelsQuery.error} onRetry={() => channelsQuery.refetch()} />
+            )}
 
             <button
               type="button"

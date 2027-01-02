@@ -27,20 +27,159 @@ import {
   SessionResponseSchema,
   SsoLinkResponseSchema,
   StudentProfileSchema,
-  TimetableResponseSchema,
   WardSchema,
+  type TimetableResponse,
+  type TimetableSlot,
 } from '../../../shared/schemas';
 import { recordDiagnostic } from './diagnostics';
 import { ApiClientError, type OtpRequestResult, type PortalRepository } from './repository';
+
+const DAY_ALIASES: Record<string, string> = {
+  mon: 'Monday',
+  monday: 'Monday',
+  '1': 'Monday',
+  tue: 'Tuesday',
+  tues: 'Tuesday',
+  tuesday: 'Tuesday',
+  '2': 'Tuesday',
+  wed: 'Wednesday',
+  wednesday: 'Wednesday',
+  '3': 'Wednesday',
+  thu: 'Thursday',
+  thur: 'Thursday',
+  thurs: 'Thursday',
+  thursday: 'Thursday',
+  '4': 'Thursday',
+  fri: 'Friday',
+  friday: 'Friday',
+  '5': 'Friday',
+  sat: 'Saturday',
+  saturday: 'Saturday',
+  '6': 'Saturday',
+};
+
+function normalizeDay(raw: unknown): string {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return DAY_ALIASES[s] || (raw ? String(raw).trim() : '');
+}
+
+function normalizePeriod(raw: unknown): string {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (/^P[1-7]$/.test(s)) return s;
+  const num = /^(\d)$/.exec(s) || /PERIOD\s*(\d)/i.exec(s) || /^SLOT\s*(\d)/i.exec(s);
+  if (num) return `P${num[1]}`;
+  return s || '';
+}
+
+function normalizeSlotObject(raw: unknown, fallbackDay?: string): TimetableSlot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const day = normalizeDay(o.day ?? o.day_name ?? o.weekday ?? fallbackDay);
+  const period = normalizePeriod(o.period ?? o.period_no ?? o.slot ?? o.slot_no ?? o.hour);
+  const courseCode = String(o.course_code ?? o.subject_code ?? o.code ?? '').trim();
+  const courseName = String(o.course_name ?? o.subject_name ?? o.subject ?? o.title ?? '').trim();
+  const faculty = String(o.faculty ?? o.faculty_name ?? o.teacher ?? o.staff ?? '').trim();
+  const room = o.room_label ?? o.room ?? o.venue ?? null;
+  const rawType = String(o.type ?? o.class_type ?? o.session_type ?? '').toLowerCase();
+  const type: TimetableSlot['type'] = rawType.includes('break') || rawType.includes('lunch')
+    ? 'Break'
+    : rawType.includes('lab') || rawType.includes('practical')
+      ? 'Practical'
+      : rawType.includes('free')
+        ? 'Free'
+        : 'Theory';
+
+  if (!day && !period && !courseCode && !courseName) return null;
+  return {
+    day: day || 'Monday',
+    period: period || 'P1',
+    course_code: courseCode,
+    course_name: courseName || courseCode,
+    type,
+    faculty,
+    note: typeof o.note === 'string' ? o.note : null,
+    room_label: room ? String(room) : null,
+    batch_name: typeof o.batch_name === 'string' ? o.batch_name : null,
+  };
+}
+
+export function normalizeTimetablePayload(payload: unknown): TimetableResponse {
+  const slots: TimetableSlot[] = [];
+
+  const pushArray = (arr: unknown[], fallbackDay?: string) => {
+    for (const item of arr) {
+      const slot = normalizeSlotObject(item, fallbackDay);
+      if (slot) slots.push(slot);
+    }
+  };
+
+  if (Array.isArray(payload)) {
+    pushArray(payload);
+  } else if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    const candidate = obj.slots ?? obj.timetable ?? obj.schedule ?? obj.data ?? obj.items;
+    if (Array.isArray(candidate)) {
+      pushArray(candidate);
+    } else if (candidate && typeof candidate === 'object') {
+      const nested = candidate as Record<string, unknown>;
+      for (const [key, val] of Object.entries(nested)) {
+        const dayName = normalizeDay(key);
+        if (Array.isArray(val)) {
+          pushArray(val, dayName || key);
+        }
+      }
+    } else {
+      for (const [key, val] of Object.entries(obj)) {
+        if (DAY_ALIASES[key.trim().toLowerCase()] && Array.isArray(val)) {
+          pushArray(val, normalizeDay(key));
+        }
+      }
+    }
+  }
+
+  return {
+    slots,
+    ...(payload && typeof payload === 'object' ? { raw_keys: Object.keys(payload as object) } : {}),
+    ...(slots.length === 0 && payload ? { raw_fallback: payload } : {}),
+  } as TimetableResponse;
+}
+
+function unwrapArray(payload: unknown, keys: string[]): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    for (const k of keys) {
+      if (Array.isArray(obj[k])) return obj[k] as unknown[];
+    }
+  }
+  return [];
+}
+
+function extractTopLevelKeys(payload: unknown): string[] | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  if (Array.isArray(payload)) {
+    const first = payload[0];
+    return first && typeof first === 'object'
+      ? ['[array]', ...Object.keys(first as object).slice(0, 8)]
+      : ['[array]'];
+  }
+  return Object.keys(payload as object).slice(0, 10);
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function requestJsonWithHeaders<T>(
   url: string,
   endpointTemplate: string,
   schema?: z.ZodType<T, z.ZodTypeDef, unknown>,
-  init?: RequestInit
+  init?: RequestInit,
+  attempt = 0
 ): Promise<{ data: T; headers: Headers }> {
   const start = performance.now();
   const method = (init?.method || 'GET').toUpperCase();
+  const isSafeGet = method === 'GET' && !endpointTemplate.includes('/otp/');
 
   let response: Response;
   try {
@@ -55,6 +194,10 @@ async function requestJsonWithHeaders<T>(
       },
     });
   } catch {
+    if (isSafeGet && attempt === 0) {
+      await sleep(600);
+      return requestJsonWithHeaders(url, endpointTemplate, schema, init, 1);
+    }
     const latencyMs = Math.round(performance.now() - start);
     recordDiagnostic({ method, endpointTemplate, status: 0, latencyMs });
     throw new ApiClientError('Network error. Please check your connection and try again.', {
@@ -64,8 +207,6 @@ async function requestJsonWithHeaders<T>(
   }
 
   const latencyMs = Math.round(performance.now() - start);
-  recordDiagnostic({ method, endpointTemplate, status: response.status, latencyMs });
-
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   const featureDisabled = response.headers.get('x-feature-disabled');
 
@@ -78,15 +219,36 @@ async function requestJsonWithHeaders<T>(
     }
   }
 
+  recordDiagnostic({
+    method,
+    endpointTemplate,
+    status: response.status,
+    latencyMs,
+    topLevelKeys: extractTopLevelKeys(payload),
+  });
+
   if (!response.ok) {
     const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+    const code = typeof obj.code === 'string' ? obj.code : `HTTP_${response.status}`;
+
+    // Safe single retry on transient upstream/Cloudflare blocks for idempotent GETs ONLY
+    const isTransient =
+      code === 'UPSTREAM_BLOCKED' ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504 ||
+      (!contentType.includes('application/json') && response.status >= 500);
+    if (isSafeGet && attempt === 0 && isTransient) {
+      await sleep(600);
+      return requestJsonWithHeaders(url, endpointTemplate, schema, init, 1);
+    }
+
     const message =
       typeof obj.message === 'string'
         ? obj.message
         : typeof obj.detail === 'string'
           ? obj.detail
           : `Request failed with status ${response.status}.`;
-    const code = typeof obj.code === 'string' ? obj.code : `HTTP_${response.status}`;
     const headerRetry = response.headers.get('retry-after');
     const retryAfter =
       typeof obj.retryAfter === 'number'
@@ -101,6 +263,18 @@ async function requestJsonWithHeaders<T>(
       detail: typeof obj.detail === 'string' ? obj.detail : undefined,
       retryAfter,
       featureDisabled,
+    });
+  }
+
+  // Unexpected non-JSON 200 HTML (e.g. Cloudflare challenge)
+  if (!contentType.includes('application/json')) {
+    if (isSafeGet && attempt === 0) {
+      await sleep(600);
+      return requestJsonWithHeaders(url, endpointTemplate, schema, init, 1);
+    }
+    throw new ApiClientError('Received an unexpected response from the portal. Please retry.', {
+      status: response.status,
+      code: 'UPSTREAM_BLOCKED',
     });
   }
 
@@ -169,11 +343,7 @@ export const liveRepository: PortalRepository = {
 
   async getMyStudents() {
     const data = await requestJson<unknown>('/api/proxy/api/v1/me/students', '/api/v1/me/students');
-    const arr = Array.isArray(data)
-      ? data
-      : data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).wards)
-        ? (data as Record<string, unknown>).wards
-        : [];
+    const arr = unwrapArray(data, ['wards', 'students', 'data', 'items']);
     const parsed = z.array(WardSchema).safeParse(arr);
     return parsed.success ? parsed.data : [];
   },
@@ -226,24 +396,37 @@ export const liveRepository: PortalRepository = {
     );
   },
 
-  getTimetable(roll) {
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/timetable`, '/api/v1/students/:roll/timetable', TimetableResponseSchema);
+  async getTimetable(roll) {
+    const raw = await requestJson<unknown>(
+      `/api/proxy/api/v1/students/${encodeURIComponent(roll)}/timetable`,
+      '/api/v1/students/:roll/timetable'
+    );
+    return normalizeTimetablePayload(raw);
   },
 
   getAcademicCalendar(roll) {
     return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/academic-calendar`, '/api/v1/students/:roll/academic-calendar');
   },
 
-  getCourseFiles(roll) {
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/course-files`, '/api/v1/students/:roll/course-files', z.array(CourseFileSchema));
+  async getCourseFiles(roll) {
+    const raw = await requestJson<unknown>(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/course-files`, '/api/v1/students/:roll/course-files');
+    const arr = unwrapArray(raw, ['files', 'course_files', 'data', 'items']);
+    const parsed = z.array(CourseFileSchema).safeParse(arr);
+    return parsed.success ? parsed.data : [];
   },
 
-  getPyq(roll) {
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/pyq`, '/api/v1/students/:roll/pyq', z.array(PyqItemSchema));
+  async getPyq(roll) {
+    const raw = await requestJson<unknown>(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/pyq`, '/api/v1/students/:roll/pyq');
+    const arr = unwrapArray(raw, ['pyq', 'papers', 'bundles', 'data', 'items']);
+    const parsed = z.array(PyqItemSchema).safeParse(arr);
+    return parsed.success ? parsed.data : [];
   },
 
-  getRegulations(roll) {
-    return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/regulations`, '/api/v1/students/:roll/regulations', z.array(RegulationSchema));
+  async getRegulations(roll) {
+    const raw = await requestJson<unknown>(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/regulations`, '/api/v1/students/:roll/regulations');
+    const arr = unwrapArray(raw, ['regulations', 'data', 'items']);
+    const parsed = z.array(RegulationSchema).safeParse(arr);
+    return parsed.success ? parsed.data : [];
   },
 
   getAssignments(roll, assessmentId) {
@@ -328,9 +511,12 @@ export const liveRepository: PortalRepository = {
     return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/forms-link`, '/api/v1/students/:roll/forms-link', SsoLinkResponseSchema);
   },
 
-  getEvents(limit = 50, offset = 0) {
+  async getEvents(limit = 50, offset = 0) {
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) }).toString();
-    return requestJson(`/api/proxy/api/v1/events?${qs}`, '/api/v1/events', z.array(CampusEventSchema));
+    const raw = await requestJson<unknown>(`/api/proxy/api/v1/events?${qs}`, '/api/v1/events');
+    const arr = unwrapArray(raw, ['events', 'data', 'items']);
+    const parsed = z.array(CampusEventSchema).safeParse(arr);
+    return parsed.success ? parsed.data : [];
   },
 
   getEventDetail(id) {
@@ -341,9 +527,12 @@ export const liveRepository: PortalRepository = {
     return requestJson(`/api/proxy/api/v1/students/${encodeURIComponent(roll)}/events/registered`, '/api/v1/students/:roll/events/registered', z.array(z.union([z.string(), z.number()])));
   },
 
-  getCirculars(limit = 50, offset = 0) {
+  async getCirculars(limit = 50, offset = 0) {
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) }).toString();
-    return requestJson(`/api/proxy/api/v1/circulars?${qs}`, '/api/v1/circulars', z.array(CircularSchema));
+    const raw = await requestJson<unknown>(`/api/proxy/api/v1/circulars?${qs}`, '/api/v1/circulars');
+    const arr = unwrapArray(raw, ['circulars', 'notices', 'data', 'items']);
+    const parsed = z.array(CircularSchema).safeParse(arr);
+    return parsed.success ? parsed.data : [];
   },
 
   markCircularRead(id) {
@@ -352,9 +541,12 @@ export const liveRepository: PortalRepository = {
     });
   },
 
-  getNotifications(limit = 50, offset = 0) {
+  async getNotifications(limit = 50, offset = 0) {
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) }).toString();
-    return requestJson(`/api/proxy/api/v1/notifications?${qs}`, '/api/v1/notifications', z.array(NotificationItemSchema));
+    const raw = await requestJson<unknown>(`/api/proxy/api/v1/notifications?${qs}`, '/api/v1/notifications');
+    const arr = unwrapArray(raw, ['notifications', 'data', 'items']);
+    const parsed = z.array(NotificationItemSchema).safeParse(arr);
+    return parsed.success ? parsed.data : [];
   },
 
   getGrievanceOptions() {

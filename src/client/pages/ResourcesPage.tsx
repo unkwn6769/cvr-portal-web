@@ -65,6 +65,9 @@ export function ResourcesPage() {
       />
 
       {/* Regulations */}
+      {regulationsQ.error && (
+        <ErrorBanner error={regulationsQ.error} onRetry={() => regulationsQ.refetch()} />
+      )}
       {regulationsQ.data && regulationsQ.data.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {regulationsQ.data.map((reg) => {

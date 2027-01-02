@@ -182,7 +182,7 @@ export function SettingsPage() {
               API Diagnostics
             </h2>
             <p className="text-[11px] text-[#5B6475]">
-              Tracks endpoint template, HTTP status, and latency ms only — zero tokens, headers, bodies, or PII.
+              Tracks endpoint template, HTTP status, response top-level keys, and latency ms only — zero tokens, headers, bodies, or PII.
             </p>
           </div>
           <button
@@ -201,11 +201,12 @@ export function SettingsPage() {
         </StatusNotice>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse min-w-[460px]">
+          <table className="w-full text-xs border-collapse min-w-[560px]">
             <thead>
               <tr className="border-b border-[#E3E8F0] dark:border-slate-800 text-[#5B6475]">
                 <th className="py-2 text-left">Method</th>
                 <th className="py-2 text-left">Endpoint Template</th>
+                <th className="py-2 text-left">Keys</th>
                 <th className="py-2 text-center">Status</th>
                 <th className="py-2 text-right">Latency</th>
               </tr>
@@ -213,7 +214,7 @@ export function SettingsPage() {
             <tbody>
               {diagnostics.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-6 text-center text-[#8A94A6]">
+                  <td colSpan={5} className="py-6 text-center text-[#8A94A6]">
                     No requests recorded yet.
                   </td>
                 </tr>
@@ -228,6 +229,12 @@ export function SettingsPage() {
                     </td>
                     <td className="py-2 font-mono text-[11px] text-[#1F2A44] dark:text-slate-300">
                       {d.endpointTemplate}
+                    </td>
+                    <td
+                      className="py-2 font-mono text-[10px] text-[#5B6475] dark:text-slate-400 max-w-[200px] truncate"
+                      title={d.topLevelKeys?.join(', ') || undefined}
+                    >
+                      {d.topLevelKeys?.join(', ') || '—'}
                     </td>
                     <td className="py-2 text-center">
                       <Badge
