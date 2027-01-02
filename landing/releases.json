@@ -1,0 +1,63 @@
+{
+  "version": "1.0.0",
+  "published_at": "2027-01-02",
+  "platforms": {
+    "web": {
+      "label": "Web App (Live)",
+      "subtitle": "Instant access in any modern browser",
+      "url": "https://cvr-portal-m1jm.onrender.com",
+      "filename": "Online PWA",
+      "sizeLabel": "Zero install",
+      "sha256": "",
+      "status": "ready",
+      "ctaLabel": "Open Web App"
+    },
+    "android": {
+      "label": "Android",
+      "subtitle": "Capacitor APK (Android 10+)",
+      "url": "https://github.com/unkwn6769/cvr-portal-web/releases",
+      "filename": "cvr-portal-android.apk",
+      "sizeLabel": "Pending build",
+      "sha256": "",
+      "status": "upcoming"
+    },
+    "ios": {
+      "label": "iOS / iPadOS",
+      "subtitle": "Safari Add to Home Screen (PWA)",
+      "url": "https://cvr-portal-m1jm.onrender.com",
+      "filename": "Web App Manifest",
+      "sizeLabel": "Zero install",
+      "sha256": "",
+      "status": "instructions",
+      "ctaLabel": "How to Install",
+      "instructions": {
+        "summary": "Install CVR Portal directly from Safari to launch it like a native app without TestFlight or App Store signing.",
+        "steps": [
+          "Open https://cvr-portal-m1jm.onrender.com in Safari on your iPhone or iPad.",
+          "Tap the Share button in Safari's toolbar.",
+          "Scroll down and tap Add to Home Screen.",
+          "Confirm the name and tap Add. Launch CVR Portal anytime from your Home Screen."
+        ],
+        "note": "Private TestFlight or sideloaded builds are not currently published. Safari PWA gives you the same fast, stateless experience with automatic updates."
+      }
+    },
+    "macos": {
+      "label": "macOS",
+      "subtitle": "Tauri desktop app (.dmg)",
+      "url": "https://github.com/unkwn6769/cvr-portal-web/releases",
+      "filename": "cvr-portal-macos-universal.dmg",
+      "sizeLabel": "Pending build",
+      "sha256": "",
+      "status": "upcoming"
+    },
+    "windows": {
+      "label": "Windows",
+      "subtitle": "Tauri desktop app (.exe)",
+      "url": "https://github.com/unkwn6769/cvr-portal-web/releases",
+      "filename": "cvr-portal-windows-x64-setup.exe",
+      "sizeLabel": "Pending build",
+      "sha256": "",
+      "status": "upcoming"
+    }
+  }
+}
