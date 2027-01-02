@@ -74,12 +74,12 @@ function normalizePeriod(raw: unknown): string {
 function normalizeSlotObject(raw: unknown, fallbackDay?: string): TimetableSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const day = normalizeDay(o.day ?? o.day_name ?? o.weekday ?? fallbackDay);
+  const day = normalizeDay(o.day ?? o.day_name ?? o.day_of_week ?? o.weekday ?? fallbackDay);
   const period = normalizePeriod(o.period ?? o.period_no ?? o.slot ?? o.slot_no ?? o.hour);
   const courseCode = String(o.course_code ?? o.subject_code ?? o.code ?? '').trim();
   const courseName = String(o.course_name ?? o.subject_name ?? o.subject ?? o.title ?? '').trim();
   const faculty = String(o.faculty ?? o.faculty_name ?? o.teacher ?? o.staff ?? '').trim();
-  const room = o.room_label ?? o.room ?? o.venue ?? null;
+  const room = o.room_label ?? o.room_no ?? o.room ?? o.venue ?? null;
   const rawType = String(o.type ?? o.class_type ?? o.session_type ?? '').toLowerCase();
   const type: TimetableSlot['type'] = rawType.includes('break') || rawType.includes('lunch')
     ? 'Break'

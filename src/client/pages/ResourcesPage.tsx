@@ -210,7 +210,7 @@ export function ResourcesPage() {
                         </a>
                       </>
                     ) : (
-                      <Badge variant="neutral">Unavailable</Badge>
+                      <Badge variant="neutral">No file link in response</Badge>
                     )}
                   </div>
                 </div>
@@ -289,7 +289,7 @@ export function ResourcesPage() {
                         </a>
                       </>
                     ) : (
-                      <Badge variant="neutral">File link available after live check</Badge>
+                      <Badge variant="neutral">No file link in response</Badge>
                     )}
                   </div>
                 </div>

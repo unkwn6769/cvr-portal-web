@@ -53,7 +53,17 @@ export function FeesPage() {
     : 0;
 
   const fees = feesQuery.data;
-  const due = fees?.outstanding_amount ?? 0;
+  const computedDueFromBreakdown = (fees?.breakdown || []).reduce((sum, item) => {
+    if (typeof item.pending === 'number') return sum + Math.max(0, item.pending);
+    if (typeof item.amount === 'number' && typeof item.paid === 'number') {
+      return sum + Math.max(0, item.amount - item.paid);
+    }
+    return sum;
+  }, 0);
+  const due =
+    typeof fees?.outstanding_amount === 'number' && fees.outstanding_amount > 0
+      ? fees.outstanding_amount
+      : computedDueFromBreakdown;
   const isLocked = lockQuery.data?.locked ?? false;
 
   return (

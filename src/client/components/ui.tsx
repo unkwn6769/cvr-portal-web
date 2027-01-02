@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react';
-import { AlertCircle, CheckCircle2, Info, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, RefreshCw, ShieldAlert } from 'lucide-react';
 import { classNames } from '../lib/utils';
 import { ApiClientError } from '../lib/api';
 import { formatRetryAfter } from '../lib/time';
@@ -154,18 +154,18 @@ export function PolicyDisabledCard({
   description?: string;
 }) {
   return (
-    <Card className="flex flex-col items-center text-center py-12 space-y-3">
-      <div className="h-14 w-14 rounded-2xl bg-[#E8EEF9] dark:bg-slate-800 flex items-center justify-center text-[#05245F] dark:text-sky-300">
-        <Lock className="h-6 w-6" />
+    <div className="flex items-center gap-2.5 rounded-2xl border border-[#DCE8FA] dark:border-sky-900/60 bg-[#E8EEF9]/70 dark:bg-sky-950/30 px-4 py-2.5 text-xs text-[#05245F] dark:text-sky-200">
+      <Info className="h-4 w-4 shrink-0 text-[#0A4AA8] dark:text-sky-400" />
+      <div className="flex-1 min-w-0">
+        <span className="font-semibold">{title}: </span>
+        <span className="text-[#1F2A44] dark:text-sky-300">
+          {description || 'Portal reports this section as currently restricted upstream.'}
+        </span>
       </div>
-      <div className="space-y-1">
-        <h2 className="text-base font-bold text-[#111827] dark:text-white">{title}</h2>
-        <p className="text-sm text-[#5B6475] dark:text-slate-400 max-w-md">
-          {description || 'This feature is temporarily turned off upstream due to college academic policies.'}
-        </p>
-      </div>
-      <Badge variant="neutral">Policy flag: {feature}</Badge>
-    </Card>
+      <Badge variant="neutral" className="shrink-0 hidden sm:inline-flex">
+        {feature}
+      </Badge>
+    </div>
   );
 }
 
@@ -186,12 +186,12 @@ export function ErrorBanner({
 
   if (isPolicyDisabled) {
     return (
-      <div className="flex items-start gap-3 rounded-2xl border border-[#DCE8FA] dark:border-sky-900/70 bg-[#E8EEF9]/90 dark:bg-sky-950/30 p-4 text-sm text-[#05245F] dark:text-sky-200">
-        <Info className="h-5 w-5 shrink-0 mt-0.5 text-[#0A4AA8] dark:text-sky-400" />
-        <div className="flex-1">
-          <p className="font-semibold">Temporarily turned off by policy</p>
-          <p className="mt-0.5 text-xs text-[#1F2A44] dark:text-sky-300">{message}</p>
-        </div>
+      <div className="flex items-center gap-2.5 rounded-2xl border border-[#DCE8FA] dark:border-sky-900/60 bg-[#E8EEF9]/70 dark:bg-sky-950/30 px-4 py-2.5 text-xs text-[#05245F] dark:text-sky-200">
+        <Info className="h-4 w-4 shrink-0 text-[#0A4AA8] dark:text-sky-400" />
+        <p className="flex-1">
+          <span className="font-semibold">Portal note: </span>
+          {message}
+        </p>
       </div>
     );
   }

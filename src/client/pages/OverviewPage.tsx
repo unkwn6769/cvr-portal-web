@@ -18,7 +18,6 @@ import {
   FolderOpen,
   GraduationCap,
   IdCard,
-  Lock,
   MessageSquareWarning,
   Newspaper,
   RotateCcw,
@@ -109,11 +108,6 @@ export function OverviewPage() {
     enabled: Boolean(activeRoll),
   });
 
-  const featuresQ = useQuery({
-    queryKey: ['features'],
-    queryFn: () => repo.getFeatures(),
-  });
-
   const notificationsQ = useQuery({
     queryKey: ['notifications'],
     queryFn: () => repo.getNotifications(50),
@@ -155,7 +149,6 @@ export function OverviewPage() {
         <div className="grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-6 gap-y-4 gap-x-2">
           {tiles.map((tile) => {
             const Icon = tile.icon;
-            const disabled = tile.flag ? featuresQ.data?.[tile.flag] === false : false;
             return (
               <Link
                 key={`${title}-${tile.label}`}
@@ -164,14 +157,6 @@ export function OverviewPage() {
               >
                 <div className="relative h-14 w-14 rounded-2xl cvr-tile flex items-center justify-center transition-transform group-hover:scale-105">
                   <Icon className="h-6 w-6" />
-                  {disabled && (
-                    <span
-                      className="absolute -top-1 -right-1 h-4.5 w-4.5 rounded-full bg-white border border-[#E6EBF2] flex items-center justify-center text-[#8A94A6]"
-                      title="Turned off by policy"
-                    >
-                      <Lock className="h-2.5 w-2.5" />
-                    </span>
-                  )}
                   {tile.badge && tile.badge > 0 ? (
                     <span className="absolute -top-1 -right-1 h-5 min-w-5 px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                       {tile.badge > 9 ? '9+' : tile.badge}
