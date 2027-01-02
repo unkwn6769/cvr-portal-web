@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { setManualRefreshActive } from '../lib/api/live';
+import { resetScrollToTop } from '../lib/touchGuard';
 import { classNames } from '../lib/utils';
 
 const DESKTOP_NAV = [
@@ -232,6 +233,11 @@ export function Layout({ children }: { children: ReactNode }) {
     toastTimerRef.current = window.setTimeout(() => setRefreshToast(null), 4000);
   }, []);
 
+  // Reset scroll to top on route change so pages never inherit stale scroll offsets
+  useEffect(() => {
+    resetScrollToTop();
+  }, [location.pathname]);
+
   // Automatically hide floating quick-action button & block native SwipeRefreshLayout when any dialog is open
   useEffect(() => {
     const check = () => {
@@ -244,6 +250,34 @@ export function Layout({ children }: { children: ReactNode }) {
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
+
+  // Block Android native SwipeRefreshLayout when touching inside horizontal scrollers, calendar grids, or PDF canvas
+  useEffect(() => {
+    if (!window.CVRNative?.setRefreshBlocked) return;
+    let blockedForTouch = false;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (isTouchInsideBlockedContainer(e.target)) {
+        blockedForTouch = true;
+        window.CVRNative?.setRefreshBlocked?.(true);
+      }
+    };
+
+    const restore = () => {
+      if (!blockedForTouch) return;
+      blockedForTouch = false;
+      window.CVRNative?.setRefreshBlocked?.(modalOpen);
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+    window.addEventListener('touchend', restore, { capture: true, passive: true });
+    window.addEventListener('touchcancel', restore, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart, { capture: true });
+      window.removeEventListener('touchend', restore, { capture: true });
+      window.removeEventListener('touchcancel', restore, { capture: true });
+    };
+  }, [modalOpen]);
 
   useEffect(() => {
     return () => {
@@ -666,7 +700,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-24">
+        <main data-scroll-container className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-24">
           {children}
         </main>
 

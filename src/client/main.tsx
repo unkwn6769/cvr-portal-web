@@ -1,7 +1,19 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { installTouchClickGuard } from './lib/touchGuard';
 import './index.css';
+
+if (typeof window !== 'undefined') {
+  try {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+  } catch {
+    // Ignore restricted WebView history errors
+  }
+  installTouchClickGuard();
+}
 
 const isLocalhost =
   window.location.hostname === 'localhost' ||

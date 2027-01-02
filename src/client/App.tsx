@@ -1,10 +1,12 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ApiClientError } from './lib/api';
+import { resetScrollToTop } from './lib/touchGuard';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { AttendancePage } from './pages/AttendancePage';
@@ -60,12 +62,23 @@ const queryClient = new QueryClient({
   },
 });
 
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    resetScrollToTop();
+    const raf = window.requestAnimationFrame(() => resetScrollToTop());
+    return () => window.cancelAnimationFrame(raf);
+  }, [pathname]);
+  return null;
+}
+
 export function App() {
   return (
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <BrowserRouter>
+            <ScrollToTop />
             <ErrorBoundary>
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
