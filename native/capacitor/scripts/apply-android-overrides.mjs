@@ -328,7 +328,7 @@ public class MainActivity extends BridgeActivity {
                     "if(!window.dispatchEvent(ev1)) return 'CONSUMED';" +
                     "var ev2=new CustomEvent('cvr-back-press',{cancelable:true});" +
                     "if(!window.dispatchEvent(ev2)) return 'CONSUMED';" +
-                    "if(document.querySelector('[role=\"dialog\"]')) return 'CONSUMED';" +
+                    "if(document.querySelector('[role=\\"dialog\\"]')) return 'CONSUMED';" +
                     "var p=window.location.pathname||'/';" +
                     "if(p!=='/' && p!=='/index.html') return 'NAV_BACK';" +
                     "return 'EXIT';" +
