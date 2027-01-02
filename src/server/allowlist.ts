@@ -673,11 +673,27 @@ export function matchProxyRoute(
  * Allowed upstream file path patterns for `/api/files/*` streaming pass-through.
  * Excludes unconfirmed fragments (/photo, /pdf, /acknowledgement, /viewer/session, /attachments/, /payment/link).
  */
-const ALLOWED_FILE_PATH_REGEXES: Array<{ regex: RegExp; allowedQueryKeys: string[]; pdfOnly?: boolean }> = [
+const ALLOWED_FILE_PATH_REGEXES: Array<{
+  regex: RegExp;
+  allowedQueryKeys: string[];
+  pdfOnly?: boolean;
+  idPattern?: RegExp;
+}> = [
   { regex: /^\/erp-notice-files\/[A-Za-z0-9._-]+\.pdf$/i, allowedQueryKeys: [], pdfOnly: true },
   { regex: /^\/event-portal\/uploads\/banners\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i, allowedQueryKeys: [] },
-  { regex: /^\/api\/v1\/course-files\/file$/i, allowedQueryKeys: ['id'], pdfOnly: true },
-  { regex: /^\/api\/v1\/regulations\/file$/i, allowedQueryKeys: ['id'], pdfOnly: true },
+  {
+    regex: /^\/api\/v1\/course-files\/file$/i,
+    allowedQueryKeys: ['id'],
+    pdfOnly: true,
+    idPattern: /^[A-Za-z0-9_-]{1,128}$/,
+  },
+  {
+    regex: /^\/api\/v1\/regulations\/file$/i,
+    allowedQueryKeys: ['id'],
+    pdfOnly: true,
+    // Confirmed HAR format: e.g. "R25/BTech.pdf" (relative PDF path, no traversal or leading slash)
+    idPattern: /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)*\.pdf$/i,
+  },
   { regex: /^\/api\/v1\/remedial\/files\/[A-Za-z0-9._-]+$/i, allowedQueryKeys: [], pdfOnly: true },
   { regex: /^\/api\/v1\/remedial\/papers\/[A-Za-z0-9._-]+$/i, allowedQueryKeys: [], pdfOnly: true },
   { regex: /^\/api\/v1\/students\/[A-Za-z0-9]{6,15}\/course-files\/[A-Za-z0-9._-]+(\/download)?$/i, allowedQueryKeys: [], pdfOnly: true },
@@ -705,8 +721,16 @@ export function validateUpstreamFilePath(
       }
     }
     if (rule.allowedQueryKeys.includes('id')) {
-      const id = searchParams.get('id');
-      if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      const id = (searchParams.get('id') || '').trim();
+      const pattern = rule.idPattern ?? /^[A-Za-z0-9_-]{1,128}$/;
+      if (
+        !id ||
+        id.length > 160 ||
+        id.includes('..') ||
+        id.includes('\\') ||
+        id.includes('\0') ||
+        !pattern.test(id)
+      ) {
         return { ok: false, error: 'Invalid or missing file id.' };
       }
     }

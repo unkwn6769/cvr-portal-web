@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -7,7 +8,10 @@ import {
   Clock,
   ExternalLink,
   MapPin,
+  RotateCcw,
   Search,
+  Settings,
+  Users,
   X,
 } from 'lucide-react';
 import type { CampusEvent } from '../../shared/schemas';
@@ -29,6 +33,12 @@ function safeExternalUrl(raw?: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function formatEventTimeRange(startTime?: string | null, endTime?: string | null): string | null {
+  if (!startTime && !endTime) return null;
+  if (startTime && endTime) return `${startTime} – ${endTime}`;
+  return startTime || endTime || null;
 }
 
 export function EventsPage() {
@@ -58,6 +68,15 @@ export function EventsPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedEvent]);
 
+  const rawEvents = eventsQ.data || [];
+  const hasActiveFilters = query.trim() !== '' || deptFilter !== 'ALL' || modeFilter !== 'ALL';
+
+  const resetFilters = () => {
+    setQuery('');
+    setDeptFilter('ALL');
+    setModeFilter('ALL');
+  };
+
   const registeredSet = useMemo(
     () => new Set((registeredQ.data || []).map((id) => String(id))),
     [registeredQ.data]
@@ -65,38 +84,39 @@ export function EventsPage() {
 
   const departments = useMemo(() => {
     const s = new Set<string>();
-    for (const ev of eventsQ.data || []) if (ev.department) s.add(ev.department);
+    for (const ev of rawEvents) if (ev.department) s.add(ev.department);
     return ['ALL', ...Array.from(s).sort()];
-  }, [eventsQ.data]);
+  }, [rawEvents]);
 
   const modes = useMemo(() => {
     const s = new Set<string>();
-    for (const ev of eventsQ.data || []) if (ev.mode) s.add(ev.mode);
+    for (const ev of rawEvents) if (ev.mode) s.add(ev.mode);
     return ['ALL', ...Array.from(s).sort()];
-  }, [eventsQ.data]);
+  }, [rawEvents]);
 
   const titleCounts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const ev of eventsQ.data || []) {
+    for (const ev of rawEvents) {
       const k = ev.title.trim().toLowerCase();
       map.set(k, (map.get(k) || 0) + 1);
     }
     return map;
-  }, [eventsQ.data]);
+  }, [rawEvents]);
 
   const filteredEvents = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (eventsQ.data || []).filter((ev) => {
+    return rawEvents.filter((ev) => {
       if (deptFilter !== 'ALL' && ev.department !== deptFilter) return false;
       if (modeFilter !== 'ALL' && ev.mode !== modeFilter) return false;
       if (!q) return true;
       return (
         ev.title.toLowerCase().includes(q) ||
         ev.description.toLowerCase().includes(q) ||
-        ev.venue.toLowerCase().includes(q)
+        ev.venue.toLowerCase().includes(q) ||
+        (ev.code || '').toLowerCase().includes(q)
       );
     });
-  }, [eventsQ.data, query, deptFilter, modeFilter]);
+  }, [rawEvents, query, deptFilter, modeFilter]);
 
   const selectedIsRegistered = selectedEvent
     ? registeredSet.has(String(selectedEvent.id))
@@ -111,6 +131,9 @@ export function EventsPage() {
     : false;
   const selectedBanner = selectedEvent ? safeProxyFileUrl(selectedEvent.banner_url) : null;
   const selectedRegUrl = selectedEvent ? safeExternalUrl(selectedEvent.registration_url) : null;
+  const selectedTimeRange = selectedEvent
+    ? formatEventTimeRange(selectedEvent.start_time, selectedEvent.end_time)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -124,7 +147,7 @@ export function EventsPage() {
           <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search events or venue…"
+            placeholder="Search events, code, or venue…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pl-9 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500"
@@ -152,14 +175,70 @@ export function EventsPage() {
             </option>
           ))}
         </select>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Filters
+          </button>
+        )}
       </Card>
 
       {eventsQ.isLoading ? (
         <Skeleton className="h-64" />
       ) : eventsQ.error ? (
         <ErrorBanner error={eventsQ.error} onRetry={() => eventsQ.refetch()} />
+      ) : rawEvents.length === 0 ? (
+        <div className="space-y-3">
+          <EmptyState
+            title="No campus events returned"
+            description="The CVR events endpoint returned zero records right now."
+          />
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6EBF2] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#1F2A44] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Filters
+            </button>
+            <button
+              type="button"
+              onClick={() => eventsQ.refetch()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] hover:bg-[#0B2A5C] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              Retry
+            </button>
+            <Link
+              to="/settings"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6EBF2] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#05245F] dark:text-sky-300 hover:bg-[#E8EEF9]/60 dark:hover:bg-slate-800"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Settings → Diagnostics
+            </Link>
+          </div>
+        </div>
       ) : filteredEvents.length === 0 ? (
-        <EmptyState title="No events match your filters" />
+        <div className="space-y-3">
+          <EmptyState
+            title="No events match your filters"
+            description={`Showing 0 of ${rawEvents.length} loaded events. Try clearing your search or dropdown filters.`}
+          />
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] hover:bg-[#0B2A5C] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Filters
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredEvents.map((ev) => {
@@ -170,6 +249,7 @@ export function EventsPage() {
               Date.parse(ev.registration_start!) > Date.parse(ev.registration_end!);
             const safeBanner = safeProxyFileUrl(ev.banner_url);
             const regUrl = safeExternalUrl(ev.registration_url);
+            const timeRange = formatEventTimeRange(ev.start_time, ev.end_time);
 
             return (
               <div
@@ -203,6 +283,8 @@ export function EventsPage() {
                 <div className="px-5 pb-5 pt-2 flex-1 flex flex-col gap-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {ev.mode && <Badge variant="info">{ev.mode}</Badge>}
+                    {ev.is_open === true && <Badge variant="success">Open</Badge>}
+                    {ev.is_open === false && <Badge variant="neutral">Closed</Badge>}
                     {isRegistered && (
                       <Badge variant="success">
                         <CheckCircle2 className="h-3 w-3" /> Registered
@@ -224,16 +306,19 @@ export function EventsPage() {
                     {ev.title}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 flex-1">
-                    {ev.description}
+                    {ev.description || 'Click to view event details.'}
                   </p>
 
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-end justify-between gap-3">
                     <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300 min-w-0">
                       <p className="inline-flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                        <span>
-                          {formatShortDate(ev.start_date)}
-                          {ev.end_date && ` – ${formatShortDate(ev.end_date)}`}
+                        <span className="tabular-nums">
+                          {ev.start_date ? formatShortDate(ev.start_date) : 'TBA'}
+                          {ev.end_date && ev.end_date !== ev.start_date
+                            ? ` – ${formatShortDate(ev.end_date)}`
+                            : ''}
+                          {timeRange ? ` · ${timeRange}` : ''}
                         </span>
                       </p>
                       {ev.venue && (
@@ -313,10 +398,13 @@ export function EventsPage() {
             <div className="p-6 space-y-5">
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedEvent.code && <Badge variant="neutral">{selectedEvent.code}</Badge>}
                   {selectedEvent.department && (
                     <Badge variant="neutral">{selectedEvent.department}</Badge>
                   )}
                   {selectedEvent.mode && <Badge variant="info">{selectedEvent.mode}</Badge>}
+                  {selectedEvent.is_open === true && <Badge variant="success">Open</Badge>}
+                  {selectedEvent.is_open === false && <Badge variant="neutral">Closed</Badge>}
                   {selectedIsRegistered ? (
                     <Badge variant="success">
                       <CheckCircle2 className="h-3 w-3" /> Registered
@@ -355,9 +443,12 @@ export function EventsPage() {
                   <p className="text-[#5B6475] font-medium inline-flex items-center gap-1.5">
                     <Calendar className="h-3.5 w-3.5" /> Event Dates
                   </p>
-                  <p className="font-semibold text-[#111827] dark:text-white">
-                    {formatShortDate(selectedEvent.start_date)}
-                    {selectedEvent.end_date && ` – ${formatShortDate(selectedEvent.end_date)}`}
+                  <p className="font-semibold text-[#111827] dark:text-white tabular-nums">
+                    {selectedEvent.start_date ? formatShortDate(selectedEvent.start_date) : 'TBA'}
+                    {selectedEvent.end_date && selectedEvent.end_date !== selectedEvent.start_date
+                      ? ` – ${formatShortDate(selectedEvent.end_date)}`
+                      : ''}
+                    {selectedTimeRange ? ` · ${selectedTimeRange}` : ''}
                   </p>
                 </div>
 
@@ -370,12 +461,46 @@ export function EventsPage() {
                   </p>
                 </div>
 
+                {(selectedEvent.audience || selectedEvent.association) && (
+                  <div className="space-y-1">
+                    <p className="text-[#5B6475] font-medium inline-flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5" /> Audience / Association
+                    </p>
+                    <p className="font-semibold text-[#111827] dark:text-white">
+                      {[selectedEvent.audience, selectedEvent.association]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                )}
+
+                {((selectedEvent.capacity !== null && selectedEvent.capacity !== undefined) ||
+                  selectedEvent.requires_approval !== null) && (
+                  <div className="space-y-1">
+                    <p className="text-[#5B6475] font-medium">Registration Policy</p>
+                    <p className="font-semibold text-[#111827] dark:text-white tabular-nums">
+                      {[
+                        selectedEvent.capacity !== null && selectedEvent.capacity !== undefined
+                          ? `Capacity: ${selectedEvent.capacity}`
+                          : null,
+                        selectedEvent.requires_approval === true
+                          ? 'Approval required'
+                          : selectedEvent.requires_approval === false
+                            ? 'Open entry'
+                            : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || '—'}
+                    </p>
+                  </div>
+                )}
+
                 {(selectedEvent.registration_start || selectedEvent.registration_end) && (
                   <div className="space-y-1 sm:col-span-2 pt-2 border-t border-[#E3E8F0] dark:border-slate-700">
                     <p className="text-[#5B6475] font-medium inline-flex items-center gap-1.5">
                       <Clock className="h-3.5 w-3.5" /> Registration Window
                     </p>
-                    <p className="font-semibold text-[#111827] dark:text-white">
+                    <p className="font-semibold text-[#111827] dark:text-white tabular-nums">
                       {selectedEvent.registration_start
                         ? formatShortDate(selectedEvent.registration_start)
                         : '—'}{' '}

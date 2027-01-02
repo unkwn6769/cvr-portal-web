@@ -888,9 +888,66 @@ export const liveRepository: PortalRepository = {
   async getEvents(limit = 50, offset = 0) {
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) }).toString();
     const raw = await requestJson<unknown>(`/api/proxy/api/v1/events?${qs}`, '/api/v1/events');
-    const arr = unwrapArray(raw, ['events', 'data', 'items']);
-    const parsed = z.array(CampusEventSchema).safeParse(arr);
-    return parsed.success ? parsed.data : [];
+
+    let arr: unknown[] = [];
+    if (Array.isArray(raw)) {
+      arr = raw;
+    } else if (raw && typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      if (Array.isArray(obj.upcoming) || Array.isArray(obj.past)) {
+        arr = [
+          ...(Array.isArray(obj.upcoming) ? obj.upcoming : []),
+          ...(Array.isArray(obj.past) ? obj.past : []),
+        ];
+      } else {
+        arr = unwrapArray(raw, ['events', 'data', 'items']);
+      }
+    }
+
+    const out: z.infer<typeof CampusEventSchema>[] = [];
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const id = o.id;
+      const title = typeof o.title === 'string' ? o.title.trim() : '';
+      if ((typeof id !== 'string' && typeof id !== 'number') || !title) continue;
+
+      const normalized = {
+        ...o,
+        id,
+        title,
+        code: typeof o.code === 'string' && o.code.trim() ? o.code.trim() : null,
+        description: typeof o.description === 'string' ? o.description : '',
+        department: typeof o.department === 'string' ? o.department.trim() : '',
+        mode: typeof o.mode === 'string' ? o.mode.trim() : '',
+        venue: typeof o.venue === 'string' ? o.venue.trim() : '',
+        start_date: typeof o.start_date === 'string' ? o.start_date : null,
+        end_date: typeof o.end_date === 'string' ? o.end_date : null,
+        start_time: formatTimeHHMM(o.start_time) ?? null,
+        end_time: formatTimeHHMM(o.end_time) ?? null,
+        registration_start: typeof o.registration_start === 'string' ? o.registration_start : null,
+        registration_end: typeof o.registration_end === 'string' ? o.registration_end : null,
+        banner_url: typeof o.banner_url === 'string' && o.banner_url.trim() ? o.banner_url.trim() : null,
+        registration_url:
+          typeof o.registration_url === 'string' && o.registration_url.trim()
+            ? o.registration_url.trim()
+            : null,
+        audience: typeof o.audience === 'string' && o.audience.trim() ? o.audience.trim() : null,
+        association:
+          typeof o.association === 'string' && o.association.trim() ? o.association.trim() : null,
+        capacity:
+          typeof o.capacity === 'number' || typeof o.capacity === 'string' ? o.capacity : null,
+        requires_approval: typeof o.requires_approval === 'boolean' ? o.requires_approval : null,
+        is_open: typeof o.is_open === 'boolean' ? o.is_open : null,
+      };
+      const parsed = CampusEventSchema.safeParse(normalized);
+      if (parsed.success) {
+        out.push(parsed.data);
+      } else {
+        out.push(normalized as z.infer<typeof CampusEventSchema>);
+      }
+    }
+    return out;
   },
 
   getEventDetail(id) {

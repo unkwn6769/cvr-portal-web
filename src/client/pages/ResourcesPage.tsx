@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Download, Eye, FileText, Search } from 'lucide-react';
+import { AlertCircle, BookOpen, Download, Eye, FileText, Search, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   buildCourseFileProxyUrl,
@@ -17,6 +17,49 @@ export function ResourcesPage() {
   const [query, setQuery] = useState('');
   const [regFilter, setRegFilter] = useState('ALL');
   const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
+  const [downloadError, setDownloadError] = useState<{ code: string; message: string } | null>(null);
+  const [downloadingUrl, setDownloadingUrl] = useState<string | null>(null);
+
+  const handleDownload = async (url: string, title: string) => {
+    setDownloadError(null);
+    setDownloadingUrl(url);
+    try {
+      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || contentType.includes('application/json') || !contentType.includes('pdf')) {
+        let code = `HTTP_${res.status}`;
+        let message = 'Requested file could not be downloaded.';
+        if (contentType.includes('application/json')) {
+          try {
+            const json = (await res.json()) as { code?: string; message?: string; detail?: string };
+            if (json.code) code = json.code;
+            if (json.message) message = json.message;
+            else if (json.detail) message = json.detail;
+          } catch {
+            // ignore
+          }
+        }
+        setDownloadError({ code, message });
+        return;
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `${title.replace(/[^A-Za-z0-9._-]+/g, '_') || 'document'}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    } catch {
+      setDownloadError({
+        code: 'NETWORK_ERROR',
+        message: 'Network error while downloading file. Please try again.',
+      });
+    } finally {
+      setDownloadingUrl(null);
+    }
+  };
 
   const filesQ = useQuery({
     queryKey: ['course-files', activeRoll],
@@ -64,6 +107,26 @@ export function ResourcesPage() {
         subtitle="Course files, previous year question papers (PYQ), and academic regulations."
       />
 
+      {downloadError && (
+        <div className="flex items-start justify-between gap-3 rounded-2xl border border-[#F3D1CE] bg-[#FDECEC] px-4 py-3 text-xs text-[#B42318]">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold mr-1.5">{downloadError.code}:</span>
+              <span>{downloadError.message}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDownloadError(null)}
+            className="p-0.5 rounded hover:bg-[#F8D7D4] cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* Regulations */}
       {regulationsQ.error && (
         <ErrorBanner error={regulationsQ.error} onRetry={() => regulationsQ.refetch()} />
@@ -102,14 +165,15 @@ export function ResourcesPage() {
                         <Eye className="h-3.5 w-3.5" />
                         Preview
                       </button>
-                      <a
-                        href={pdfUrl}
-                        download
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                      <button
+                        type="button"
+                        disabled={downloadingUrl === pdfUrl}
+                        onClick={() => void handleDownload(pdfUrl, reg.title)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C] cursor-pointer disabled:opacity-60"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Download
-                      </a>
+                        {downloadingUrl === pdfUrl ? 'Downloading…' : 'Download'}
+                      </button>
                     </>
                   ) : (
                     <Badge variant="neutral">File link unavailable</Badge>
@@ -200,14 +264,15 @@ export function ResourcesPage() {
                           <Eye className="h-3.5 w-3.5" />
                           Preview
                         </button>
-                        <a
-                          href={safeUrl}
-                          download
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                        <button
+                          type="button"
+                          disabled={downloadingUrl === safeUrl}
+                          onClick={() => void handleDownload(safeUrl, file.title)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#05245F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C] cursor-pointer disabled:opacity-60"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Download
-                        </a>
+                          {downloadingUrl === safeUrl ? 'Downloading…' : 'Download'}
+                        </button>
                       </>
                     ) : (
                       <Badge variant="neutral">No file link in response</Badge>
@@ -279,14 +344,15 @@ export function ResourcesPage() {
                           <Eye className="h-3.5 w-3.5" />
                           Preview
                         </button>
-                        <a
-                          href={pyqUrl}
-                          download
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#05245F] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C]"
+                        <button
+                          type="button"
+                          disabled={downloadingUrl === pyqUrl}
+                          onClick={() => void handleDownload(pyqUrl, title)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#05245F] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B2A5C] cursor-pointer disabled:opacity-60"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Download
-                        </a>
+                          {downloadingUrl === pyqUrl ? 'Downloading…' : 'Download'}
+                        </button>
                       </>
                     ) : (
                       <Badge variant="neutral">No file link in response</Badge>

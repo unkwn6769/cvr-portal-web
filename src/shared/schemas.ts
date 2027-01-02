@@ -391,17 +391,25 @@ export type SsoLinkResponse = z.infer<typeof SsoLinkResponseSchema>;
 // ---- Events, Circulars & Notifications ----
 export const CampusEventSchema = z.object({
   id: z.union([z.string(), z.number()]),
+  code: z.string().nullable().optional(),
   title: z.string(),
-  description: z.string().optional().default(''),
-  department: z.string().optional().default(''),
-  mode: z.string().optional().default(''),
-  venue: z.string().optional().default(''),
-  start_date: z.string().optional(),
-  end_date: z.string().optional(),
-  registration_start: z.string().optional(),
-  registration_end: z.string().optional(),
+  description: z.string().nullable().optional().transform((v) => v ?? ''),
+  department: z.string().nullable().optional().transform((v) => v ?? ''),
+  mode: z.string().nullable().optional().transform((v) => v ?? ''),
+  venue: z.string().nullable().optional().transform((v) => v ?? ''),
+  start_date: z.string().nullable().optional(),
+  end_date: z.string().nullable().optional(),
+  start_time: z.string().nullable().optional(),
+  end_time: z.string().nullable().optional(),
+  registration_start: z.string().nullable().optional(),
+  registration_end: z.string().nullable().optional(),
   banner_url: z.string().nullable().optional(),
   registration_url: z.string().nullable().optional(),
+  audience: z.string().nullable().optional(),
+  association: z.string().nullable().optional(),
+  capacity: z.union([z.number(), z.string()]).nullable().optional(),
+  requires_approval: z.boolean().nullable().optional(),
+  is_open: z.boolean().nullable().optional(),
 }).passthrough();
 export type CampusEvent = z.infer<typeof CampusEventSchema>;
 

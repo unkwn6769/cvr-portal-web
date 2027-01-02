@@ -507,7 +507,7 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
     const installId = getOrCreateInstallId(c, config);
     const token = getSessionToken(c);
     const headers = buildUpstreamHeaders(config, installId, token, false);
-    headers.set('Accept', validated.pdfOnly ? 'application/pdf' : 'application/pdf,image/*,*/*;q=0.5');
+    headers.set('Accept', validated.pdfOnly ? 'application/pdf,*/*;q=0.8' : 'application/pdf,image/*,*/*;q=0.5');
 
     let upstreamRes: Response;
     try {
@@ -515,9 +515,30 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
         method: 'GET',
         headers,
         cache: 'no-store',
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(15000),
       } as RequestInit);
+
+      // Follow at most 1 safe HTTPS redirect (strip auth/app-key headers if cross-origin)
+      if ([301, 302, 303, 307, 308].includes(upstreamRes.status)) {
+        const location = upstreamRes.headers.get('location');
+        if (location) {
+          const redirUrl = new URL(location, targetUrl.toString());
+          if (redirUrl.protocol === 'https:') {
+            const redirHeaders =
+              redirUrl.origin === baseOrigin
+                ? headers
+                : new Headers({ Accept: headers.get('Accept') || 'application/pdf,*/*;q=0.8' });
+            upstreamRes = await fetch(redirUrl.toString(), {
+              method: 'GET',
+              headers: redirHeaders,
+              cache: 'no-store',
+              redirect: 'error',
+              signal: AbortSignal.timeout(15000),
+            } as RequestInit);
+          }
+        }
+      }
     } catch {
       return c.json({ code: 'UPSTREAM_ERROR', message: 'Could not retrieve file from upstream portal.' }, 502);
     }
@@ -539,14 +560,20 @@ export function createApp(overrideConfig?: Partial<ServerConfig>): Hono {
       if (upstreamRes.status === 401 && !rotatedToken) {
         clearSessionCookie(c, config);
       }
+      const statusCode = upstreamRes.status === 401 || upstreamRes.status === 403 || upstreamRes.status === 404
+        ? upstreamRes.status
+        : 502;
       return c.json(
-        { code: 'FILE_ERROR', message: 'Requested file could not be loaded.' },
-        upstreamRes.status as 401 | 403 | 404 | 502
+        {
+          code: 'FILE_ERROR',
+          message: `Requested file could not be loaded (upstream status ${upstreamRes.status}).`,
+        },
+        statusCode as 401 | 403 | 404 | 502
       );
     }
 
     const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-    const isPdf = contentType.includes('application/pdf');
+    const isPdf = contentType.includes('application/pdf') || contentType.includes('octet-stream');
     const isImage = !validated.pdfOnly && contentType.startsWith('image/');
 
     if (!isPdf && !isImage) {
