@@ -34,7 +34,8 @@ export function LoginPage() {
     queryKey: ['otp-channels'],
     queryFn: () => repo.getOtpChannels(),
     staleTime: 5 * 60 * 1000,
-    retry: false,
+    retry: 1,
+    retryDelay: 250,
     enabled: !authenticated,
   });
 
@@ -153,7 +154,18 @@ export function LoginPage() {
         {!selectedRole ? (
           <div className="space-y-3.5">
             {channelsQuery.isError && (
-              <ErrorBanner error={channelsQuery.error} onRetry={() => channelsQuery.refetch()} />
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#F3D9A4] bg-[#FFF1D6] px-3 py-2 text-[11px] text-[#7A5A00]">
+                <span className="font-medium">
+                  Using default OTP channel (WhatsApp / SMS).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => channelsQuery.refetch()}
+                  className="font-bold underline shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
             )}
 
             <button

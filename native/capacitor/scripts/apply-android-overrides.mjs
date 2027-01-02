@@ -233,7 +233,7 @@ public class MainActivity extends BridgeActivity {
                 );
                 srl.setOnRefreshListener(() -> {
                     mainHandler.removeCallbacks(stopRefreshRunnable);
-                    mainHandler.postDelayed(stopRefreshRunnable, 8000);
+                    mainHandler.postDelayed(stopRefreshRunnable, 3000);
                     webView.evaluateJavascript(
                         "window.dispatchEvent(new CustomEvent('cvr-pull-refresh'))",
                         null

@@ -436,13 +436,20 @@ function normalizeRequestKey(url: string): string {
   }
 }
 
+let manualRefreshActive = false;
+
+export function setManualRefreshActive(active: boolean): void {
+  manualRefreshActive = active;
+}
+
 // Coalesce identical concurrent GET requests (e.g. burst of attendance/overview calls on mount/resume)
 const inFlightGetRequests = new Map<string, Promise<{ data: unknown; headers: Headers }>>();
 
-function jitteredBackoffMs(attempt: number): number {
-  const base = attempt === 0 ? 350 : 650;
-  const jitter = Math.floor(Math.random() * 250);
-  return Math.min(900, base + jitter);
+function jitteredBackoffMs(endpointTemplate: string): number {
+  if (endpointTemplate.includes('/otp/channels')) {
+    return 220;
+  }
+  return 200 + Math.floor(Math.random() * 100);
 }
 
 async function executeRequestJsonWithHeaders<T>(
@@ -454,8 +461,8 @@ async function executeRequestJsonWithHeaders<T>(
 ): Promise<{ data: T; headers: Headers }> {
   const start = performance.now();
   const method = (init?.method || 'GET').toUpperCase();
-  const isSafeGet = method === 'GET' && !endpointTemplate.includes('/otp/');
-  const maxRetries = isSafeGet ? 2 : 0;
+  const isSafeGet = method === 'GET' && !endpointTemplate.includes('/otp/request') && !endpointTemplate.includes('/otp/verify');
+  const maxRetries = !isSafeGet || manualRefreshActive ? 0 : 1;
 
   let response: Response;
   try {
@@ -471,7 +478,7 @@ async function executeRequestJsonWithHeaders<T>(
     });
   } catch {
     if (isSafeGet && attempt < maxRetries) {
-      await sleep(jitteredBackoffMs(attempt));
+      await sleep(jitteredBackoffMs(endpointTemplate));
       return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, attempt + 1);
     }
     const latencyMs = Math.round(performance.now() - start);
@@ -517,7 +524,7 @@ async function executeRequestJsonWithHeaders<T>(
       response.status === 504 ||
       (!contentType.includes('application/json') && response.status >= 500);
     if (isSafeGet && attempt < maxRetries && isTransient) {
-      await sleep(jitteredBackoffMs(attempt));
+      await sleep(jitteredBackoffMs(endpointTemplate));
       return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, attempt + 1);
     }
 
@@ -547,7 +554,7 @@ async function executeRequestJsonWithHeaders<T>(
   // Unexpected non-JSON 200 HTML (e.g. Cloudflare challenge)
   if (!contentType.includes('application/json')) {
     if (isSafeGet && attempt < maxRetries) {
-      await sleep(jitteredBackoffMs(attempt));
+      await sleep(jitteredBackoffMs(endpointTemplate));
       return executeRequestJsonWithHeaders(url, endpointTemplate, schema, init, attempt + 1);
     }
     throw new ApiClientError('Received an unexpected response from the portal. Please retry.', {

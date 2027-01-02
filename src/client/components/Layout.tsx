@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { setManualRefreshActive } from '../lib/api/live';
 import { classNames } from '../lib/utils';
 
 const DESKTOP_NAV = [
@@ -256,20 +257,28 @@ export function Layout({ children }: { children: ReactNode }) {
       return;
     }
     refreshingRef.current = true;
+    setManualRefreshActive(true);
     setIsRefreshing(true);
 
     const safetyTimer = window.setTimeout(() => {
+      setManualRefreshActive(false);
       refreshingRef.current = false;
       setIsRefreshing(false);
       window.CVRNative?.onRefreshComplete?.();
     }, 8000);
 
     try {
-      await Promise.allSettled(
+      const refreshWork = Promise.allSettled(
         REFRESH_QUERY_KEYS.map((queryKey) =>
           queryClient.invalidateQueries({ queryKey, refetchType: 'active' })
         )
       );
+      // Dismiss spinner promptly (~1.3s grace window) without blocking on slow background queries
+      const graceWindow = new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 1300);
+      });
+      await Promise.race([refreshWork, graceWindow]);
+
       const anyActiveError = queryClient
         .getQueryCache()
         .getAll()
@@ -281,6 +290,7 @@ export function Layout({ children }: { children: ReactNode }) {
       showRefreshToast('Refresh failed. Showing last saved data.');
     } finally {
       window.clearTimeout(safetyTimer);
+      setManualRefreshActive(false);
       refreshingRef.current = false;
       setIsRefreshing(false);
       setPullDistance(0);
